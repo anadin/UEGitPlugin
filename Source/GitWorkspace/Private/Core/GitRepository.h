@@ -151,7 +151,8 @@ namespace GitCore
 		/** Verifies locks against the server into Out (Out keeps its previous locks when verification fails). */
 		bool VerifyLocks(const FString& Remote, ECallKind Kind, FLockSnapshot& Out) const;
 		FOpResult Lock(const FString& Remote, const FString& Path, FLockInfo& OutLock) const;
-		FOpResult Unlock(const FString& Remote, const FString& LockId, bool bForce) const;
+		/** bAlongsideOthers: other unlocks run at the same time (see RunLockRequests), so this one keeps its own lock cache. */
+		FOpResult Unlock(const FString& Remote, const FString& LockId, bool bForce, bool bAlongsideOthers = false) const;
 
 		// Remotes (GitRepositoryRemote.cpp)
 		bool ReadRemotes(TArray<FString>& Out) const;
@@ -245,6 +246,17 @@ namespace GitCore
 
 	using FGitRepositoryPtr = TSharedPtr<FGitRepository, ESPMode::ThreadSafe>;
 	using FGitRepositoryRef = TSharedRef<FGitRepository, ESPMode::ThreadSafe>;
+
+	/** Requests to the lock server sent at once at most: as many as Git LFS sends for transfers (lfs.concurrenttransfers). */
+	constexpr int32 LockRequestsAtOnce = 8;
+
+	/**
+	 * Calls Work(Index, bAlongsideOthers) for each index below Count, mostly waiting on the lock server, and returns when all
+	 * are done. They run one at a time until one returns true, meaning the server answered, so a sign-in it asks for comes
+	 * up once and not once per request. Then up to LockRequestsAtOnce run at once, each on a thread of its own, and Work
+	 * must be safe to call that way. Once Cancel is set, no more are started.
+	 */
+	void RunLockRequests(int32 Count, const FCancelTokenPtr& Cancel, TFunctionRef<bool(int32 Index, bool bAlongsideOthers)> Work);
 
 	/** Finds a git executable: the configured path, common install locations, then PATH. */
 	FString FindGitExecutable(const FString& ConfiguredPath = FString());

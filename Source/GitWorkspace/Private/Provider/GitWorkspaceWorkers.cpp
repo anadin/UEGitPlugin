@@ -174,46 +174,74 @@ namespace
 		return Lock && Lock->bOurs && Snapshot.LocksTakenHere.Contains(Lock->Id);
 	}
 
-	/** Counts, for the progress bar, the locks this worktree holds on Paths: the ones ReleaseLockIfEligible looks at. */
-	void StartReleaseProgress(FGitWorkspaceCommand& Command, const TArray<FString>& Paths)
-	{
-		const FSessionSnapshotRef Snapshot = Command.Session->GetSnapshot();
-		Command.Progress->Start(Paths.FilterByPredicate([&Snapshot](const FString& Path) { return IsLockedHere(*Snapshot, Path); }).Num(), true);
-	}
-
-	/** Releases our lock on Path unless a local change or an unpushed commit still needs it. */
-	void ReleaseLockIfEligible(FGitWorkspaceCommand& Command, const FString& Path, TArray<FString>& OutReleased)
+	/**
+	 * Releases the locks this worktree holds on Paths, several at once, except where a local change or an unpushed commit
+	 * still needs one. The progress bar counts those locks.
+	 */
+	void ReleaseLocksIfEligible(FGitWorkspaceCommand& Command, const TArray<FString>& Paths, TArray<FString>& OutReleased)
 	{
 		FGitSession& Session = *Command.Session;
+		const FGitRepository& Repository = Session.GetRepository();
 		const FSessionSnapshotRef Snapshot = Session.GetSnapshot();
-		const FLockInfo* Lock = Snapshot->Locks.Find(Path);
-		if (!IsLockedHere(*Snapshot, Path))
+		TArray<FLockInfo> Held;
+		for (const FString& Path : Paths)
 		{
-			return;
+			if (IsLockedHere(*Snapshot, Path))
+			{
+				Held.Add(*Snapshot->Locks.Find(Path));
+			}
 		}
-		ON_SCOPE_EXIT
+		Command.Progress->Start(Held.Num(), true);
+		enum class EOutcome : uint8 { Kept, Unpublished, Released, Failed };
+		TArray<EOutcome> Outcomes;
+		Outcomes.Init(EOutcome::Kept, Held.Num());
+		TArray<FString> Errors;
+		Errors.SetNum(Held.Num());
+		const FString Remote = Session.ResolveLockRemote();
+		// No Cancel: by now the files are checked in or reverted, and their locks go with them.
+		RunLockRequests(Held.Num(), nullptr, [&Command, &Repository, &Snapshot, &Held, &Outcomes, &Errors, &Remote](int32 Index, bool bAlongsideOthers)
 		{
-			++Command.Progress->Done;
-		};
-		if (Snapshot->Status.Find(Path))
+			ON_SCOPE_EXIT
+			{
+				++Command.Progress->Done;
+			};
+			const FString& Path = Held[Index].Path;
+			if (Snapshot->Status.Find(Path))
+			{
+				return false;
+			}
+			bool bUnpublished = false;
+			FString Error;
+			if (!Repository.HasUnpublishedChanges(Path, bUnpublished, Error) || bUnpublished)
+			{
+				Outcomes[Index] = EOutcome::Unpublished;
+				return false;
+			}
+			const FOpResult Unlocked = Repository.Unlock(Remote, Held[Index].Id, false, bAlongsideOthers);
+			Outcomes[Index] = Unlocked.bOk ? EOutcome::Released : EOutcome::Failed;
+			Errors[Index] = Unlocked.Message;
+			return Unlocked.bOk;
+		});
+		for (int32 Index = 0; Index < Held.Num(); ++Index)
 		{
-			return;
+			const FString& Path = Held[Index].Path;
+			switch (Outcomes[Index])
+			{
+			case EOutcome::Unpublished:
+				Command.AddInfo(FText::Format(LOCTEXT("StaysLocked", "{0} stays locked until its commits are pushed."),
+					FText::FromString(FPaths::GetCleanFilename(Path))));
+				break;
+			case EOutcome::Failed:
+				Command.AddError(Errors[Index]);
+				break;
+			case EOutcome::Released:
+				Session.RecordLockReleased(Path);
+				OutReleased.Add(Path);
+				break;
+			default:
+				break;
+			}
 		}
-		bool bUnpublished = false;
-		FString Error;
-		if (!Session.GetRepository().HasUnpublishedChanges(Path, bUnpublished, Error) || bUnpublished)
-		{
-			Command.AddInfo(FText::Format(LOCTEXT("StaysLocked", "{0} stays locked until its commits are pushed."), FText::FromString(FPaths::GetCleanFilename(Path))));
-			return;
-		}
-		const FOpResult Unlocked = Session.GetRepository().Unlock(Session.ResolveLockRemote(), Lock->Id, false);
-		if (!Unlocked.bOk)
-		{
-			Command.AddError(Unlocked.Message);
-			return;
-		}
-		Session.RecordLockReleased(Path);
-		OutReleased.Add(Path);
 	}
 
 	bool NeedsEditorRestart(const FString& Path)
@@ -622,11 +650,7 @@ bool FGitWorkspaceCheckInWorker::Execute(FGitWorkspaceCommand& Command)
 	if (!bKeepCheckedOut)
 	{
 		// Each lock is only released when no local change or unpushed commit still needs it.
-		StartReleaseProgress(Command, Command.RelativeFiles);
-		for (const FString& Path : Command.RelativeFiles)
-		{
-			ReleaseLockIfEligible(Command, Path, Released);
-		}
+		ReleaseLocksIfEligible(Command, Command.RelativeFiles, Released);
 	}
 
 	TArray<FText> Summary;
@@ -748,11 +772,7 @@ bool FGitWorkspaceRevertWorker::Execute(FGitWorkspaceCommand& Command)
 	Session.RefreshStatus();
 
 	TArray<FString> Released;
-	StartReleaseProgress(Command, Paths);
-	for (const FString& Path : Paths)
-	{
-		ReleaseLockIfEligible(Command, Path, Released);
-	}
+	ReleaseLocksIfEligible(Command, Paths, Released);
 	return Command.ErrorMessages.IsEmpty();
 }
 

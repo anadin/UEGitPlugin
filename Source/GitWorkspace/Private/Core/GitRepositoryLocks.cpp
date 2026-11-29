@@ -2,6 +2,7 @@
 #include "GitRepository.h"
 #include "GitParse.h"
 
+#include "Async/Async.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/Guid.h"
@@ -150,18 +151,64 @@ namespace GitCore
 		return FOpResult::Success();
 	}
 
-	FOpResult FGitRepository::Unlock(const FString& Remote, const FString& LockId, bool bForce) const
+	FOpResult FGitRepository::Unlock(const FString& Remote, const FString& LockId, bool bForce, bool bAlongsideOthers) const
 	{
 		TArray<FString> Args = {TEXT("unlock"), TEXT("--json"), TEXT("--remote=") + Remote, TEXT("--id=") + LockId};
 		if (bForce)
 		{
 			Args.Add(TEXT("--force"));
 		}
-		const FProcessResult Result = Run(LfsCall(ECallKind::UserNetwork, Remote, Args));
+		// Git LFS rewrites its lock cache file in place after each unlock, with no lock between processes: two at once can
+		// lose an entry or leave a file it then cannot read. One alongside others gets an empty cache of its own, so Git
+		// LFS asks the server which file the lock is on. The shared cache may still list the lock until Git LFS refreshes
+		// it; the plugin never reads that cache.
+		TOptional<FScopedTempDirectory> Cache;
+		if (bAlongsideOthers)
+		{
+			Cache.Emplace();
+		}
+		const FProcessResult Result = Run(LfsCall(ECallKind::UserNetwork, Remote, Args, Cache.IsSet() ? Cache->Path : FString()));
 		if (!Result.Succeeded())
 		{
 			return FOpResult::Failure(DescribeFailure(Result, TEXT("Unlocking")), Result.ErrorText());
 		}
 		return FOpResult::Success();
+	}
+
+	void RunLockRequests(int32 Count, const FCancelTokenPtr& Cancel, TFunctionRef<bool(int32 Index, bool bAlongsideOthers)> Work)
+	{
+		auto Cancelled = [&Cancel]() { return Cancel.IsValid() && Cancel->IsCancelled(); };
+		int32 Next = 0;
+		bool bAnswered = false;
+		while (Next < Count && !bAnswered && !Cancelled())
+		{
+			bAnswered = Work(Next++, false);
+		}
+		const int32 Threads = FMath::Min(LockRequestsAtOnce, Count - Next);
+		if (Threads < 2 || Cancelled())
+		{
+			for (; Next < Count && !Cancelled(); ++Next)
+			{
+				Work(Next, false);
+			}
+			return;
+		}
+		// Each request mostly waits on the server, so each gets a thread of its own rather than a worker of the task graph.
+		std::atomic<int32> Shared{Next};
+		TArray<TFuture<void>> Running;
+		for (int32 Thread = 0; Thread < Threads; ++Thread)
+		{
+			Running.Add(Async(EAsyncExecution::Thread, [&Shared, &Cancelled, &Work, Count]()
+			{
+				for (int32 Index = Shared++; Index < Count && !Cancelled(); Index = Shared++)
+				{
+					Work(Index, true);
+				}
+			}));
+		}
+		for (TFuture<void>& Thread : Running)
+		{
+			Thread.Wait();
+		}
 	}
 }

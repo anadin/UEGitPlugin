@@ -967,27 +967,35 @@ void FGitWorkspaceModel::Unlock(const TArray<FString>& Paths, bool bForce)
 			}
 		}
 		Progress->Start(Locks.Num(), true);
+		const GitCore::FGitRepository& Repository = Session.GetRepository();
+		TArray<TOptional<GitCore::FOpResult>> Results;
+		Results.SetNum(Locks.Num());
+		GitCore::RunLockRequests(Locks.Num(), Cancel, [&Locks, &Results, &Repository, &Remote, &Progress](int32 Index, bool bAlongsideOthers)
+		{
+			Results[Index] = Repository.Unlock(Remote, Locks[Index].Id, !Locks[Index].bOurs, bAlongsideOthers);
+			++Progress->Done;
+			return Results[Index]->bOk;
+		});
 		TArray<FString> Released;
 		TArray<FString> Failed;
 		FString Details;
-		for (const GitCore::FLockInfo& Lock : Locks)
+		for (int32 Index = 0; Index < Locks.Num(); ++Index)
 		{
-			if (Cancel.IsValid() && Cancel->IsCancelled())
+			const TOptional<GitCore::FOpResult>& Result = Results[Index];
+			if (!Result.IsSet())
 			{
-				break;
+				continue;
 			}
-			const GitCore::FOpResult Result = Session.GetRepository().Unlock(Remote, Lock.Id, !Lock.bOurs);
-			if (Result.bOk)
+			if (Result->bOk)
 			{
-				Session.RecordLockReleased(Lock.Path);
-				Released.Add(Lock.Path);
+				Session.RecordLockReleased(Locks[Index].Path);
+				Released.Add(Locks[Index].Path);
 			}
 			else
 			{
-				Failed.Add(Lock.Path);
-				Details += Result.Message + TEXT("\n") + Result.Details + TEXT("\n");
+				Failed.Add(Locks[Index].Path);
+				Details += Result->Message + TEXT("\n") + Result->Details + TEXT("\n");
 			}
-			++Progress->Done;
 		}
 		if (!Failed.IsEmpty())
 		{
