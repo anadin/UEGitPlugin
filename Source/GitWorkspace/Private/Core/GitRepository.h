@@ -150,8 +150,9 @@ namespace GitCore
 		bool ResolveLockEndpoint(const FString& Remote, FString& OutEndpoint, FString& OutError) const;
 		/** Verifies locks against the server into Out (Out keeps its previous locks when verification fails). */
 		bool VerifyLocks(const FString& Remote, ECallKind Kind, FLockSnapshot& Out) const;
-		FOpResult Lock(const FString& Remote, const FString& Path, FLockInfo& OutLock) const;
-		/** bAlongsideOthers: other unlocks run at the same time (see RunLockRequests), so this one keeps its own lock cache. */
+		/** bAlongsideOthers: other lock requests run at the same time (see RunLockRequests), so this one keeps its own lock cache. */
+		FOpResult Lock(const FString& Remote, const FString& Path, FLockInfo& OutLock, bool bAlongsideOthers = false) const;
+		/** bAlongsideOthers: as for Lock. */
 		FOpResult Unlock(const FString& Remote, const FString& LockId, bool bForce, bool bAlongsideOthers = false) const;
 
 		// Remotes (GitRepositoryRemote.cpp)

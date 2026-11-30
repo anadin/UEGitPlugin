@@ -51,6 +51,21 @@ namespace GitCore
 			FString Path = FPaths::Combine(FPlatformProcess::UserTempDir(), TEXT("git-workspace-locks-") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
 			~FScopedTempDirectory() { IFileManager::Get().DeleteDirectory(*Path, false, true); }
 		};
+
+		/**
+		 * A lock or unlock request. Git LFS rewrites its lock cache file in place after each, with no lock between processes:
+		 * two at once can lose an entry or leave a file it then cannot read. So one alongside others gets an empty cache of
+		 * its own in Cache, and an unlock then asks the server which file its lock is on. The shared cache can miss or still
+		 * list such locks until `git lfs locks --verify` refreshes it; the plugin never reads that cache.
+		 */
+		FGitCall LockCall(const FString& Remote, TArray<FString> Args, bool bAlongsideOthers, TOptional<FScopedTempDirectory>& Cache)
+		{
+			if (bAlongsideOthers)
+			{
+				Cache.Emplace();
+			}
+			return LfsCall(ECallKind::UserNetwork, Remote, MoveTemp(Args), Cache.IsSet() ? Cache->Path : FString());
+		}
 	}
 
 	bool FGitRepository::ResolveLockEndpoint(const FString& Remote, FString& OutEndpoint, FString& OutError) const
@@ -125,13 +140,14 @@ namespace GitCore
 		return true;
 	}
 
-	FOpResult FGitRepository::Lock(const FString& Remote, const FString& Path, FLockInfo& OutLock) const
+	FOpResult FGitRepository::Lock(const FString& Remote, const FString& Path, FLockInfo& OutLock, bool bAlongsideOthers) const
 	{
 		if (!IsSafeRelativePath(Path))
 		{
 			return FOpResult::Failure(FString::Printf(TEXT("Cannot lock \"%s\": it is not a file in this repository."), *Path));
 		}
-		const FProcessResult Result = Run(LfsCall(ECallKind::UserNetwork, Remote, {TEXT("lock"), TEXT("--json"), TEXT("--remote=") + Remote, TEXT("--"), Path}));
+		TOptional<FScopedTempDirectory> Cache;
+		const FProcessResult Result = Run(LockCall(Remote, {TEXT("lock"), TEXT("--json"), TEXT("--remote=") + Remote, TEXT("--"), Path}, bAlongsideOthers, Cache));
 		if (!Result.Succeeded())
 		{
 			const FString Errors = Result.ErrorText();
@@ -158,16 +174,8 @@ namespace GitCore
 		{
 			Args.Add(TEXT("--force"));
 		}
-		// Git LFS rewrites its lock cache file in place after each unlock, with no lock between processes: two at once can
-		// lose an entry or leave a file it then cannot read. One alongside others gets an empty cache of its own, so Git
-		// LFS asks the server which file the lock is on. The shared cache may still list the lock until Git LFS refreshes
-		// it; the plugin never reads that cache.
 		TOptional<FScopedTempDirectory> Cache;
-		if (bAlongsideOthers)
-		{
-			Cache.Emplace();
-		}
-		const FProcessResult Result = Run(LfsCall(ECallKind::UserNetwork, Remote, Args, Cache.IsSet() ? Cache->Path : FString()));
+		const FProcessResult Result = Run(LockCall(Remote, MoveTemp(Args), bAlongsideOthers, Cache));
 		if (!Result.Succeeded())
 		{
 			return FOpResult::Failure(DescribeFailure(Result, TEXT("Unlocking")), Result.ErrorText());

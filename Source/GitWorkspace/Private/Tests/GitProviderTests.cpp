@@ -434,12 +434,17 @@ bool FGitProviderRevertAndDeleteLocksTest::RunTest(const FString&)
 	TestTrue(TEXT("The deleted map is locked by Alice"), ServerLocks().Find(TEXT("Content/Map.umap")) != nullptr);
 	TestTrue(TEXT("The deletion can be submitted"), GetState(Alice, Map)->CanCheckIn());
 
-	// Someone else's lock stops a delete before the file is touched.
+	// Someone else's lock stops a delete before the file is touched. The other file deleted with it is locked and goes.
 	const FString BobMap = Team.Bob / TEXT("Content/Map.umap");
+	const FString BobHero = Team.Bob / TEXT("Content/Hero.uasset");
 	Bob->GetSession()->RequestLockRefresh(true);
 	GitTest::WaitFor([&Bob]() { return Bob.Snapshot()->Locks.Find(TEXT("Content/Map.umap")) != nullptr; });
-	TestEqual(TEXT("Bob cannot delete Alice's locked map"), Run(Bob, ISourceControlOperation::Create<FDelete>(), {BobMap}), ECommandResult::Failed);
+	TestEqual(TEXT("Bob cannot delete Alice's locked map"), Run(Bob, ISourceControlOperation::Create<FDelete>(), {BobMap, BobHero}), ECommandResult::Failed);
 	TestTrue(TEXT("Bob's copy of the map is untouched"), GitTest::FileExists(Team.Bob, TEXT("Content/Map.umap")));
+	TestFalse(TEXT("Bob's hero is deleted"), GitTest::FileExists(Team.Bob, TEXT("Content/Hero.uasset")));
+	const GitCore::FLockSnapshot AfterDelete = ServerLocks();
+	const GitCore::FLockInfo* BobsHero = AfterDelete.Find(TEXT("Content/Hero.uasset"));
+	TestTrue(TEXT("Bob locked the hero first"), BobsHero && BobsHero->bOurs);
 
 	// Reverting the delete brings the file back and releases the lock.
 	TestEqual(TEXT("Alice reverts the delete"), Run(Alice, ISourceControlOperation::Create<FRevert>(), {Map}), ECommandResult::Succeeded);

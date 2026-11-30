@@ -868,14 +868,21 @@ bool FGitPanelLockProgressTest::RunTest(const FString&)
 		});
 	};
 
+	// The first file is locked alone, so a sign-in the server asks for comes up once; the others go together.
 	TArray<FString> Seen;
+	const double LockStart = FPlatformTime::Seconds();
 	Panel.Model->Lock(Props);
 	TestTrue(TEXT("Locking is the running action"), Panel.Model->IsBusy());
 	TestTrue(TEXT("Locking finishes"), Watch(Seen, [&Panel]() { return !Panel.Model->IsBusy(); }));
-	TestTrue(TEXT("The toolbar counts the files: ") + GitTest::Joined(Seen), GitTest::HasExactly(Seen, TEXT("Locking files: 2 of 8")));
+	const double LockSeconds = FPlatformTime::Seconds() - LockStart;
+	TestTrue(TEXT("The toolbar counts the files: ") + GitTest::Joined(Seen), GitTest::HasExactly(Seen, TEXT("Locking files: 1 of 8")));
 	TestEqual(TEXT("All eight are locked"), Mine(), 8);
+	// One at a time, the server's delays alone would add up to 8 × 0.25 s.
+	AddInfo(FString::Printf(TEXT("Locked 8 files in %.2f s, with 0.25 s per request on the lock server."), LockSeconds));
+	TestTrue(FString::Printf(TEXT("Several are locked at once (%.2f s)"), LockSeconds), LockSeconds < 2.0);
+	TestTrue(TEXT("Git LFS reads its lock cache"), GitTest::Git(Team.Alice, {TEXT("lfs"), TEXT("locks"), TEXT("--local")}).Succeeded());
 
-	// The first lock is released alone, so a sign-in the server asks for comes up once; the others go together.
+	// Releasing goes the same way.
 	Seen.Reset();
 	const double ReleaseStart = FPlatformTime::Seconds();
 	Panel.Model->Unlock(Props, false);
@@ -888,13 +895,16 @@ bool FGitPanelLockProgressTest::RunTest(const FString&)
 	TestTrue(FString::Printf(TEXT("Several are released at once (%.2f s)"), ReleaseSeconds), ReleaseSeconds < 2.0);
 	TestTrue(TEXT("Git LFS still reads its lock cache"), GitTest::Git(Team.Alice, {TEXT("lfs"), TEXT("locks"), TEXT("--local")}).Succeeded());
 
-	// Cancel stops locking after the file being locked.
+	// Cancelled while the first file is locked alone, no others start.
 	Seen.Reset();
 	Panel.Model->Lock(Props);
-	TestTrue(TEXT("The first file is locked"), Watch(Seen, [&Panel]() { return Panel.Model->GetActivity().ToString().Contains(TEXT("1 of 8"), ESearchCase::CaseSensitive); }));
+	TestTrue(TEXT("The first file is being locked"), Watch(Seen, [&Panel]()
+	{
+		return Panel.Model->GetActivity().ToString().Contains(TEXT("0 of 8"), ESearchCase::CaseSensitive);
+	}));
 	Panel.Model->Cancel();
 	TestTrue(TEXT("The cancelled locking finishes"), Panel.WaitIdle());
-	TestTrue(FString::Printf(TEXT("It stopped early (%d locked)"), Mine()), Mine() >= 1 && Mine() < 8);
+	TestEqual(TEXT("Only the file being locked was"), Mine(), 1);
 	TestFalse(TEXT("Stopping is not a failure"), Panel.Model->GetLastFailure().IsSet());
 
 	// And releasing: cancelled while the first lock is released alone, no others start.

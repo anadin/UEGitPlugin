@@ -130,42 +130,98 @@ namespace
 	}
 
 	/**
-	 * Takes (or adopts) the lock on Path. Returns false with an error added when the
-	 * file is locked by someone else, out of date, or the server refuses.
+	 * Takes (or adopts) the locks on Paths, several at once, and returns which of them are held now. Adds an error for each
+	 * file locked by someone else, out of date, or refused by the server. Once Cancel is set, no more are asked for. The
+	 * progress bar counts Paths.
 	 */
-	bool AcquireLock(FGitWorkspaceCommand& Command, const FString& Path)
+	TArray<bool> AcquireLocks(FGitWorkspaceCommand& Command, const TArray<FString>& Paths, const FCancelTokenPtr& Cancel)
 	{
 		FGitSession& Session = *Command.Session;
 		const FGitRepository& Repository = Session.GetRepository();
 		const FSessionSnapshotRef Snapshot = Session.GetSnapshot();
-		if (const FLockInfo* Existing = Snapshot->Locks.Find(Path))
+		// For each path, the lock it has now or why not. A path listed again goes as its first listing does.
+		TArray<TOptional<FLockInfo>> Taken;
+		Taken.SetNum(Paths.Num());
+		TArray<FText> Errors;
+		Errors.SetNum(Paths.Num());
+		TArray<int32> First;
+		TArray<int32> Requested;
+		for (int32 Index = 0; Index < Paths.Num(); ++Index)
 		{
-			if (!Existing->bOurs)
+			const FString& Path = Paths[Index];
+			First.Add(Paths.IndexOfByPredicate([&Path](const FString& Other) { return Other.Equals(Path, PathCase()); }));
+			if (First[Index] != Index)
 			{
-				Command.AddError(FText::Format(LOCTEXT("LockedByOther", "{0} is locked by {1}."), FText::FromString(FPaths::GetCleanFilename(Path)), FText::FromString(Existing->Owner)));
-				return false;
+				continue;
 			}
-			// Already ours: record it for this worktree (adopting a lock taken in another clone).
-			Session.RecordLockTaken(*Existing);
-			MakeWritable(Repository, Path);
-			return true;
+			const FText File = FText::FromString(FPaths::GetCleanFilename(Path));
+			if (const FLockInfo* Existing = Snapshot->Locks.Find(Path))
+			{
+				if (Existing->bOurs)
+				{
+					// Already ours: recorded for this worktree (adopting a lock taken in another clone).
+					Taken[Index] = *Existing;
+				}
+				else
+				{
+					Errors[Index] = FText::Format(LOCTEXT("LockedByOther", "{0} is locked by {1}."), File, FText::FromString(Existing->Owner));
+				}
+			}
+			else if (Snapshot->Remote.IncomingPaths.Contains(Path))
+			{
+				Errors[Index] = FText::Format(LOCTEXT("NewerOnServer", "A newer version of {0} is on the server. Pull first, then check it out."), File);
+			}
+			else
+			{
+				Requested.Add(Index);
+			}
 		}
-		if (Snapshot->Remote.IncomingPaths.Contains(Path))
+		Command.Progress->Start(Paths.Num(), false);
+		Command.Progress->Done = Paths.Num() - Requested.Num();
+		const FString Remote = Session.ResolveLockRemote();
+		std::atomic<bool> bRefused{false};
+		RunLockRequests(Requested.Num(), Cancel, [&Command, &Repository, &Paths, &Requested, &Taken, &Errors, &Remote, &bRefused](int32 Item, bool bAlongsideOthers)
 		{
-			Command.AddError(FText::Format(LOCTEXT("NewerOnServer", "A newer version of {0} is on the server. Pull first, then check it out."), FText::FromString(FPaths::GetCleanFilename(Path))));
-			return false;
+			const int32 Index = Requested[Item];
+			FLockInfo Lock;
+			const FOpResult Locked = Repository.Lock(Remote, Paths[Index], Lock, bAlongsideOthers);
+			if (Locked.bOk)
+			{
+				Taken[Index] = MoveTemp(Lock);
+			}
+			else
+			{
+				Errors[Index] = FText::FromString(Locked.Message);
+				bRefused = true;
+			}
+			++Command.Progress->Done;
+			return Locked.bOk;
+		});
+		// Recorded afterwards, in order: the session and the command's messages take one thread at a time.
+		TArray<bool> Held;
+		for (int32 Index = 0; Index < Paths.Num(); ++Index)
+		{
+			if (First[Index] != Index)
+			{
+				Held.Add(Held[First[Index]]);
+				continue;
+			}
+			if (Taken[Index].IsSet())
+			{
+				Session.RecordLockTaken(*Taken[Index]);
+				MakeWritable(Repository, Paths[Index]);
+			}
+			else if (!Errors[Index].IsEmpty())
+			{
+				Command.AddError(Errors[Index]);
+			}
+			Held.Add(Taken[Index].IsSet());
 		}
-		FLockInfo Lock;
-		const FOpResult Locked = Repository.Lock(Session.ResolveLockRemote(), Path, Lock);
-		if (!Locked.bOk)
+		if (bRefused)
 		{
-			Command.AddError(Locked.Message);
 			Session.RequestLockRefresh(false);
-			return false;
 		}
-		Session.RecordLockTaken(Lock);
-		MakeWritable(Repository, Path);
-		return true;
+		return Held;
 	}
 
 	bool IsLockedHere(const FSessionSnapshot& Snapshot, const FString& Path)
@@ -487,19 +543,13 @@ bool FGitWorkspaceCheckOutWorker::Execute(FGitWorkspaceCommand& Command)
 			}
 		}
 	}
-	Command.Progress->Start(ToLock.Num(), false);
-	bool bAllLocked = true;
-	for (const FString& Path : ToLock)
+	const TArray<bool> Locked = AcquireLocks(Command, ToLock, Command.Cancel);
+	if (Command.Cancel->IsCancelled() && Command.Progress->Done < ToLock.Num())
 	{
-		if (Command.Cancel->IsCancelled())
-		{
-			Command.AddInfo(FText::Format(LOCTEXT("LockingStopped", "Stopped after locking {0} of {1} files."), Command.Progress->Done.load(), ToLock.Num()));
-			return false;
-		}
-		bAllLocked &= AcquireLock(Command, Path);
-		++Command.Progress->Done;
+		Command.AddInfo(FText::Format(LOCTEXT("LockingStopped", "Stopped after locking {0} of {1} files."), Command.Progress->Done.load(), ToLock.Num()));
+		return false;
 	}
-	return bAllLocked;
+	return !Locked.Contains(false);
 }
 
 bool FGitWorkspaceCheckInWorker::Execute(FGitWorkspaceCommand& Command)
@@ -1091,26 +1141,26 @@ bool FGitWorkspaceDeleteWorker::Execute(FGitWorkspaceCommand& Command)
 	FGitSession& Session = *Command.Session;
 	const FGitRepository& Repository = Session.GetRepository();
 	// Lockable files are locked before they go, so nobody else edits them meanwhile.
-	auto NeedsLock = [&Command](const FSessionSnapshot& Snapshot, const FString& Path)
-	{
-		return Snapshot.IsTracked(Path) && IsLockable(Snapshot, Command, Path) && !IsLockedHere(Snapshot, Path);
-	};
+	TArray<FString> ToLock;
+	// For each file, where ToLock lists it.
+	TArray<int32> LockOf;
 	{
 		const FSessionSnapshotRef Snapshot = Session.GetSnapshot();
-		Command.Progress->Start(Command.RelativeFiles.FilterByPredicate([&](const FString& Path) { return NeedsLock(*Snapshot, Path); }).Num(), false);
-	}
-	bool bAllDeleted = true;
-	for (const FString& Path : Command.RelativeFiles)
-	{
-		if (NeedsLock(*Session.GetSnapshot(), Path))
+		for (const FString& Path : Command.RelativeFiles)
 		{
-			const bool bLocked = AcquireLock(Command, Path);
-			++Command.Progress->Done;
-			if (!bLocked)
-			{
-				bAllDeleted = false;
-				continue;
-			}
+			const bool bNeedsLock = Snapshot->IsTracked(Path) && IsLockable(*Snapshot, Command, Path) && !IsLockedHere(*Snapshot, Path);
+			LockOf.Add(bNeedsLock ? ToLock.Add(Path) : INDEX_NONE);
+		}
+	}
+	const TArray<bool> Locked = AcquireLocks(Command, ToLock, nullptr);
+	bool bAllDeleted = true;
+	for (int32 Index = 0; Index < Command.RelativeFiles.Num(); ++Index)
+	{
+		const FString& Path = Command.RelativeFiles[Index];
+		if (LockOf[Index] != INDEX_NONE && !Locked[LockOf[Index]])
+		{
+			bAllDeleted = false;
+			continue;
 		}
 		const FString Absolute = Repository.ToAbsolute(Path);
 		FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*Absolute, false);
