@@ -27,6 +27,12 @@ namespace GitCore
 	/** Parses the response of `git lfs lock --json` (a single lock or an array of locks). */
 	bool ParseLockResponse(const FString& Json, TArray<FLockInfo>& OutLocks, FString& OutError);
 
+	/**
+	 * What ssh last said when it failed for Git LFS, from a Git LFS trace (GIT_TRACE), its lines joined by "; ". Empty when
+	 * ssh did not fail. Git LFS's own error keeps only ssh's exit code, such as "exit status 255".
+	 */
+	FString ParseSshFailure(const FString& Trace);
+
 	/** Format used with ParseLog: `--format=%H%x00%P%x00%an%x00%aI%x00%B` with `-z`. A commit's subject is its message's first line. */
 	extern const TCHAR* const LogFormat;
 	bool ParseLog(const TArray<uint8>& Bytes, TArray<FHistoryCommit>& OutCommits, FString& OutError);

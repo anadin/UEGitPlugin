@@ -99,6 +99,31 @@ bool FGitParseLocksTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitParseSshFailureTest, "GitWorkspace.Parse.SshFailure", ParseTestFlags)
+bool FGitParseSshFailureTest::RunTest(const FString&)
+{
+	// Git LFS 3.8.1's trace when the server refuses connections: each try at signing in fails, and what ssh says runs
+	// over two lines.
+	const FString Refused = FString(
+		TEXT("14:53:26.120001 git.c:815               trace: exec: git-lfs lock --json -- Content/A.uasset\n")
+		TEXT("14:53:26.170000 trace git-lfs: exec: ssh git@host 'git-lfs-authenticate team/game.git upload'\n")
+		TEXT("14:53:26.171000 trace git-lfs: ssh: git@host failed, error: exit status 255, message: Permission denied (publickey). (try: 0/6)\n")
+		TEXT("14:53:26.183938 trace git-lfs: ssh: git@host failed, error: exit status 255, message: ")
+		TEXT("kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 127.0.0.1 port 22 (try: 5/6)\n")
+		TEXT("14:53:26.190000 trace git-lfs: run_command: 'git' version\n"));
+	TestEqualSensitive(TEXT("The last failure, its lines joined"), GitCore::ParseSshFailure(Refused),
+		FString(TEXT("kex_exchange_identification: Connection closed by remote host; Connection closed by 127.0.0.1 port 22")));
+	// Without "(try: ...)", the message ends where the next trace record starts.
+	const FString Untried = FString(
+		TEXT("10:00:00.000001 trace git-lfs: ssh: git@host failed, error: exit status 255, message: ssh: Could not resolve hostname host\n")
+		TEXT("10:00:00.000002 trace git-lfs: HTTP: 200\n"));
+	TestEqualSensitive(TEXT("A message on one line"), GitCore::ParseSshFailure(Untried), FString(TEXT("ssh: Could not resolve hostname host")));
+	TestTrue(TEXT("Nothing when ssh did not fail"),
+		GitCore::ParseSshFailure(TEXT("10:00:00.000001 trace git-lfs: pure SSH protocol connection failed (upload, origin): EOF\n")).IsEmpty());
+	TestTrue(TEXT("Nothing from an empty trace"), GitCore::ParseSshFailure(FString()).IsEmpty());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitParseHistoryTest, "GitWorkspace.Parse.History", ParseTestFlags)
 bool FGitParseHistoryTest::RunTest(const FString&)
 {

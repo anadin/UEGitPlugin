@@ -923,6 +923,77 @@ bool FGitPanelLockProgressTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelLockServerUnreachableTest, "GitWorkspace.Panel.LockServerUnreachable", PanelTestFlags)
+bool FGitPanelLockServerUnreachableTest::RunTest(const FString&)
+{
+	GitTest::FLockedTeam Team(*this);
+	if (!Team.IsReady())
+	{
+		return false;
+	}
+	const GitTest::FSshLockServer Ssh(*this, *Team.Server, Team.Alice, TEXT("alice"));
+	TArray<FString> Props;
+	for (int32 Index = 1; Index <= 4; ++Index)
+	{
+		Props.Add(FString::Printf(TEXT("Content/Props/Prop%d.uasset"), Index));
+		GitTest::WriteFile(Team.Alice, Props.Last(), Props.Last() + TEXT("\n"));
+	}
+	GitTest::CommitAll(Team.Alice, TEXT("Props"));
+	GitTest::FScopedNoBackgroundFetch NoFetch;
+	FPanelFixture Panel(Team.Alice);
+	Panel.Refresh();
+	TestTrue(TEXT("Locks are read over SSH"), Panel.WaitUntil([](const GitCore::FSessionSnapshot& Snapshot) { return Snapshot.Locks.bVerified; }));
+	auto Mine = [&Panel]()
+	{
+		int32 Count = 0;
+		for (const TPair<FString, GitCore::FLockInfo>& Pair : Panel.Provider.Snapshot()->Locks.ByPath)
+		{
+			Count += Pair.Value.bOurs ? 1 : 0;
+		}
+		return Count;
+	};
+	Panel.Model->Lock(Props);
+	TestTrue(TEXT("Locking finishes"), Panel.WaitIdle());
+	TestEqual(TEXT("All four are locked"), Mine(), 4);
+
+	// The server stops taking connections. Releasing tries the first lock again after a pause, then stops, and says why.
+	AddExpectedErrorPlain(TEXT("Could not release the lock on Prop1.uasset"), EAutomationExpectedErrorFlags::Contains, 1);
+	AddExpectedErrorPlain(TEXT("Locking Prop1.uasset failed: the lock server could not be reached over SSH."), EAutomationExpectedErrorFlags::Contains, 1);
+	AddExpectedErrorPlain(TEXT("so 3 more files were not locked"), EAutomationExpectedErrorFlags::Contains, 1);
+	Ssh.SetDown(true);
+	Panel.Model->Unlock(Props, false);
+	TestTrue(TEXT("Releasing finishes"), Panel.WaitIdle());
+	const TOptional<FGitActionResult> Failure = Panel.Model->GetLastFailure();
+	TestTrue(TEXT("Releasing failed"), Failure.IsSet());
+	if (Failure.IsSet())
+	{
+		TestTrue(TEXT("It has what ssh said: ") + Failure->Details, Failure->Details.Contains(TEXT("Connection closed by remote host"), ESearchCase::CaseSensitive));
+		TestTrue(TEXT("It says the rest were not sent: ") + Failure->Details, Failure->Details.Contains(TEXT("so 3 more were not sent"), ESearchCase::CaseSensitive));
+	}
+	TestEqual(TEXT("All four are still locked"), Mine(), 4);
+
+	// Once it takes connections again, releasing works, with nothing restarted.
+	Ssh.SetDown(false);
+	Panel.Model->Unlock(Props, false);
+	TestTrue(TEXT("Releasing works again"), Panel.WaitIdle() && Mine() == 0);
+
+	// Checking out while it refuses: the provider reports the first file, and how many more were not locked.
+	Ssh.SetDown(true);
+	TArray<FString> Files;
+	for (const FString& Prop : Props)
+	{
+		Files.Add(Team.Alice / Prop);
+	}
+	const FSourceControlOperationRef CheckOut = ISourceControlOperation::Create<FCheckOut>();
+	TestEqual(TEXT("Checking out fails"), Panel.Provider->Execute(CheckOut, nullptr, Files, EConcurrency::Synchronous), ECommandResult::Failed);
+	const TArray<FText>& Errors = CheckOut->GetResultInfo().ErrorMessages;
+	TestTrue(TEXT("The first file's error has what ssh said"), Errors.Num() > 0 && Errors[0].ToString().Contains(TEXT("Connection closed by remote host"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("Then how many more were not locked"), Errors.Num() > 1 && Errors.Last().ToString().Contains(TEXT("so 3 more files were not locked"), ESearchCase::CaseSensitive));
+	TestEqual(TEXT("None is locked"), Mine(), 0);
+	Ssh.SetDown(false);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelMenuShortcutsTest, "GitWorkspace.Panel.MenuShortcuts", PanelTestFlags)
 bool FGitPanelMenuShortcutsTest::RunTest(const FString&)
 {

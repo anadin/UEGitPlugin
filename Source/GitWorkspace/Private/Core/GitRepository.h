@@ -50,12 +50,16 @@ namespace GitCore
 		bool bLiteralPathspecs = true;
 		FCancelTokenPtr Cancel;
 		TFunction<bool(const uint8* Data, int32 Size)> StdoutSink;
+		/** Environment variables for this call only, set over the usual ones. */
+		TMap<FString, FString> Environment;
 	};
 
 	/** Outcome of a repository operation with a short user-facing message and raw details for the log. */
 	struct FOpResult
 	{
 		bool bOk = false;
+		/** The request never got to the server, which could not be reached (ssh could not connect, say), so it can go again. */
+		bool bUnreached = false;
 		FString Message;
 		FString Details;
 
@@ -152,7 +156,10 @@ namespace GitCore
 		bool VerifyLocks(const FString& Remote, ECallKind Kind, FLockSnapshot& Out) const;
 		/** bAlongsideOthers: other lock requests run at the same time (see RunLockRequests), so this one keeps its own lock cache. */
 		FOpResult Lock(const FString& Remote, const FString& Path, FLockInfo& OutLock, bool bAlongsideOthers = false) const;
-		/** bAlongsideOthers: as for Lock. */
+		/**
+		 * bAlongsideOthers: as for Lock. That cache starts as the last VerifyLocks left Git LFS's, so Git LFS finds the lock's
+		 * file there and need not ask the server.
+		 */
 		FOpResult Unlock(const FString& Remote, const FString& LockId, bool bForce, bool bAlongsideOthers = false) const;
 
 		// Remotes (GitRepositoryRemote.cpp)
@@ -232,8 +239,22 @@ namespace GitCore
 		bool CountCommits(const TArray<FString>& Revisions, int32& OutCount, FString& OutError) const;
 
 	private:
+		/** What the lock commands for one remote have learned about its lock server (GitRepositoryLocks.cpp). */
+		struct FLockServerNotes
+		{
+			/** It has no Git LFS SSH protocol (git-lfs-transfer), so Git LFS need not ask for it before each request. */
+			bool bNoLfsTransfer = false;
+			/** Git LFS's lock cache file as the last verification left it, which has the file of each lock then. */
+			TArray<uint8> VerifiedCache;
+		};
+
 		FGitRepository() = default;
 		void AddEnvironment(FProcessSpec& Spec, ECallKind Kind) const;
+		/**
+		 * Runs a Git LFS lock command for Remote with Git LFS tracing into Scratch, an existing directory. OutSshSaid: what
+		 * ssh said if it failed, which Git LFS's own error leaves out. Learns whether the server has git-lfs-transfer.
+		 */
+		FProcessResult RunLockCommand(const FString& Remote, FGitCall Call, const FString& Scratch, FString& OutSshSaid) const;
 
 		FString GitBinary;
 		FString Root;
@@ -243,6 +264,9 @@ namespace GitCore
 		FString AliasRoot;
 		/** True when the user configured their own ssh command; we then never force BatchMode. */
 		bool bUserSshCommand = false;
+		mutable FCriticalSection LockNotesGuard;
+		/** By remote name, guarded by LockNotesGuard. */
+		mutable TMap<FString, FLockServerNotes> LockNotes;
 	};
 
 	using FGitRepositoryPtr = TSharedPtr<FGitRepository, ESPMode::ThreadSafe>;
@@ -251,13 +275,39 @@ namespace GitCore
 	/** Requests to the lock server sent at once at most: as many as Git LFS sends for transfers (lfs.concurrenttransfers). */
 	constexpr int32 LockRequestsAtOnce = 8;
 
+	/** Seconds RunLockRequests waits before sending again a request that did not reach the lock server. */
+	constexpr double LockRetryPauseSeconds = 5.0;
+
+	/** How a lock request went (see RunLockRequests). */
+	enum class ELockReply : uint8
+	{
+		/** The server did what was asked. */
+		Granted,
+		/** Not done: the server said no, or the request was settled without it. */
+		Refused,
+		/** The server could not be reached, so the request never got to it. */
+		Unreached
+	};
+
+	/** The reply a Lock or Unlock result stands for. */
+	inline ELockReply ReplyOf(const FOpResult& Result)
+	{
+		return Result.bOk ? ELockReply::Granted : Result.bUnreached ? ELockReply::Unreached : ELockReply::Refused;
+	}
+
 	/**
 	 * Calls Work(Index, bAlongsideOthers) for each index below Count, mostly waiting on the lock server, and returns when all
-	 * are done. They run one at a time until one returns true, meaning the server answered, so a sign-in it asks for comes
-	 * up once and not once per request. Then up to LockRequestsAtOnce run at once, each on a thread of its own, and Work
-	 * must be safe to call that way. Once Cancel is set, no more are started.
+	 * are done. They run one at a time until one is granted, so a sign-in the server asks for comes up once and not once
+	 * per request. Then up to LockRequestsAtOnce run at once, each on a thread of its own, and Work must be safe to call
+	 * that way. Once Cancel is set, no more are started.
+	 *
+	 * When one does not reach the server, no more start at once: it goes again alone after PauseSeconds, and the rest
+	 * follow one at a time. If a request sent again does not reach the server either, the ones not sent yet are not sent,
+	 * so a server refusing connections is not asked again for each of them: RunLockRequests then returns false. Work is
+	 * called again for a request sent again, and never for one not sent.
 	 */
-	void RunLockRequests(int32 Count, const FCancelTokenPtr& Cancel, TFunctionRef<bool(int32 Index, bool bAlongsideOthers)> Work);
+	bool RunLockRequests(int32 Count, const FCancelTokenPtr& Cancel, TFunctionRef<ELockReply(int32 Index, bool bAlongsideOthers)> Work,
+		double PauseSeconds = LockRetryPauseSeconds);
 
 	/** Finds a git executable: the configured path, common install locations, then PATH. */
 	FString FindGitExecutable(const FString& ConfiguredPath = FString());

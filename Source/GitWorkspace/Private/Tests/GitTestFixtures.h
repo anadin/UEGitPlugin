@@ -9,6 +9,7 @@
 #include "Provider/GitWorkspaceProvider.h"
 #include "Provider/GitWorkspaceUserSettings.h"
 
+#include "Algo/Count.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -301,6 +302,55 @@ namespace GitTest
 		Git(Repo, {TEXT("config"), TEXT("lfs.activitytimeout"), TEXT("10")});
 		WriteFile(Repo, TEXT(".gitattributes"), TEXT("*.uasset filter=lfs diff=lfs merge=lfs -text lockable\n*.umap filter=lfs diff=lfs merge=lfs -text lockable\n"));
 	}
+
+	/**
+	 * Puts a repository's lock server behind SSH: its Git LFS server becomes an SSH address, and ssh is LockTestSsh.py,
+	 * which signs in to Server as Principal. Like GitHub's, that server has no git-lfs-transfer. SetDown makes ssh fail
+	 * as when a server refuses connections.
+	 */
+	struct FSshLockServer
+	{
+		FString Root;
+
+		FSshLockServer(FAutomationTestBase& Test, const FLockServer& Server, const FString& Repo, const FString& Principal)
+			: Root(Server.Root / TEXT("ssh-") + Principal)
+		{
+			IFileManager::Get().MakeDirectory(*Root, true);
+			const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("GitWorkspace"));
+			FString Python = PythonExecutable();
+			if (!Plugin.IsValid() || Python.IsEmpty() || !Server.IsRunning())
+			{
+				Test.AddError(TEXT("The SSH lock server needs Python 3 and the LFS test server."));
+				return;
+			}
+			FString Script = FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir() / TEXT("Source/GitWorkspace/Private/Tests/LockTestSsh.py"));
+			FPaths::NormalizeFilename(Python);
+			FPaths::NormalizeFilename(Script);
+			FFileHelper::SaveStringToFile(Server.Endpoint(Principal), *(Root / TEXT("href")));
+			Git(Repo, {TEXT("config"), TEXT("lfs.url"), TEXT("ssh://git@locktest/team/game.git")});
+			Git(Repo, {TEXT("config"), TEXT("core.sshCommand"), FString::Printf(TEXT("\"%s\" \"%s\" \"%s\""), *Python, *Script, *Root)});
+			Git(Repo, {TEXT("config"), TEXT("ssh.variant"), TEXT("ssh")});
+		}
+
+		void SetDown(bool bDown) const
+		{
+			const FString Flag = Root / TEXT("down");
+			bDown ? (void)FFileHelper::SaveStringToFile(TEXT("down"), *Flag) : (void)IFileManager::Get().Delete(*Flag, false, false, true);
+		}
+		/** The ssh runs since the last ForgetRuns whose command has Fragment, such as "git-lfs-authenticate". */
+		int32 CountRuns(const FString& Fragment) const
+		{
+			FString Text;
+			FFileHelper::LoadFileToString(Text, *(Root / TEXT("runs")), FFileHelper::EHashOptions::None, FILEREAD_Silent);
+			TArray<FString> Lines;
+			Text.ParseIntoArrayLines(Lines);
+			return Algo::CountIf(Lines, [&Fragment](const FString& Line) { return Line.Contains(Fragment, ESearchCase::CaseSensitive); });
+		}
+		void ForgetRuns() const
+		{
+			IFileManager::Get().Delete(*(Root / TEXT("runs")), false, false, true);
+		}
+	};
 
 	/** Alice and Bob clones of one origin, each talking to the LFS server as themselves. */
 	struct FLockedTeam

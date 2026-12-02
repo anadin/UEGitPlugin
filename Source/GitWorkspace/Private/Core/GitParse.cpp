@@ -367,6 +367,56 @@ namespace GitCore
 		return true;
 	}
 
+	FString ParseSshFailure(const FString& Trace)
+	{
+		// Git LFS traces each failed ssh run as "<time> trace git-lfs: ssh: <host> failed, error: <error>, message: <what
+		// ssh wrote> (try: <n>/<tries>)", where what ssh wrote can run over several lines. Without the "(try: ...)", the
+		// message ends where the next trace record starts.
+		auto StartsRecord = [](const FString& Line)
+		{
+			return Line.Len() > 3 && FChar::IsDigit(Line[0]) && FChar::IsDigit(Line[1]) && Line[2] == TEXT(':') && Line.Contains(TEXT(" trace"));
+		};
+		TArray<FString> Lines;
+		Trace.ParseIntoArrayLines(Lines, false);
+		for (int32 Last = Lines.Num() - 1; Last >= 0; --Last)
+		{
+			const int32 Ssh = Lines[Last].Find(TEXT("trace git-lfs: ssh: "), ESearchCase::CaseSensitive);
+			const int32 Failed = Ssh == INDEX_NONE ? INDEX_NONE : Lines[Last].Find(TEXT(" failed, error: "), ESearchCase::CaseSensitive, ESearchDir::FromStart, Ssh);
+			if (Failed == INDEX_NONE)
+			{
+				continue;
+			}
+			static const FString MessageTag = TEXT(", message: ");
+			const int32 Message = Lines[Last].Find(MessageTag, ESearchCase::CaseSensitive, ESearchDir::FromStart, Failed);
+			if (Message == INDEX_NONE)
+			{
+				return FString();
+			}
+			TArray<FString> Said;
+			FString Line = Lines[Last].Mid(Message + MessageTag.Len());
+			for (int32 Next = Last + 1;; ++Next)
+			{
+				const int32 Try = Line.Find(TEXT(" (try: "), ESearchCase::CaseSensitive);
+				if (Try != INDEX_NONE)
+				{
+					Line.LeftInline(Try);
+				}
+				Line.TrimStartAndEndInline();
+				if (!Line.IsEmpty())
+				{
+					Said.Add(Line);
+				}
+				if (Try != INDEX_NONE || Next >= Lines.Num() || StartsRecord(Lines[Next]))
+				{
+					break;
+				}
+				Line = Lines[Next];
+			}
+			return FString::Join(Said, TEXT("; "));
+		}
+		return FString();
+	}
+
 	bool ParseLog(const TArray<uint8>& Bytes, TArray<FHistoryCommit>& OutCommits, FString& OutError)
 	{
 		OutCommits.Reset();

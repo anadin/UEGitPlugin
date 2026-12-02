@@ -970,20 +970,30 @@ void FGitWorkspaceModel::Unlock(const TArray<FString>& Paths, bool bForce)
 		const GitCore::FGitRepository& Repository = Session.GetRepository();
 		TArray<TOptional<GitCore::FOpResult>> Results;
 		Results.SetNum(Locks.Num());
-		GitCore::RunLockRequests(Locks.Num(), Cancel, [&Locks, &Results, &Repository, &Remote, &Progress](int32 Index, bool bAlongsideOthers)
+		const bool bAllSent = GitCore::RunLockRequests(Locks.Num(), Cancel, [&Locks, &Results, &Repository, &Remote, &Progress](int32 Index, bool bAlongsideOthers)
 		{
 			Results[Index] = Repository.Unlock(Remote, Locks[Index].Id, !Locks[Index].bOurs, bAlongsideOthers);
-			++Progress->Done;
-			return Results[Index]->bOk;
+			const GitCore::ELockReply Reply = GitCore::ReplyOf(*Results[Index]);
+			if (Reply != GitCore::ELockReply::Unreached)
+			{
+				++Progress->Done;
+			}
+			return Reply;
 		});
 		TArray<FString> Released;
 		TArray<FString> Failed;
 		FString Details;
+		int32 NotSent = 0;
 		for (int32 Index = 0; Index < Locks.Num(); ++Index)
 		{
 			const TOptional<GitCore::FOpResult>& Result = Results[Index];
 			if (!Result.IsSet())
 			{
+				if (!bAllSent)
+				{
+					Failed.Add(Locks[Index].Path);
+					++NotSent;
+				}
 				continue;
 			}
 			if (Result->bOk)
@@ -996,6 +1006,10 @@ void FGitWorkspaceModel::Unlock(const TArray<FString>& Paths, bool bForce)
 				Failed.Add(Locks[Index].Path);
 				Details += Result->Message + TEXT("\n") + Result->Details + TEXT("\n");
 			}
+		}
+		if (NotSent > 0)
+		{
+			Details += FString::Printf(TEXT("The lock server could not be reached, so %d more were not sent.\n"), NotSent);
 		}
 		if (!Failed.IsEmpty())
 		{

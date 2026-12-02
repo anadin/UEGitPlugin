@@ -255,6 +255,7 @@ namespace GitCore
 			break;
 		}
 		AddEnvironment(Spec, Call.Kind);
+		Spec.SetEnvironment.Append(Call.Environment);
 		return RunProcess(Spec);
 	}
 
