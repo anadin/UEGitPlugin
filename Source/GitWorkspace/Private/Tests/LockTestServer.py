@@ -172,6 +172,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.reply(403, {'message': 'not owned'})
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+class Server(ThreadingHTTPServer):
+    # Lock requests arrive up to 8 at once. Beyond the default 5 connections waiting to be accepted, macOS resets one of
+    # them, so a moment's delay in accepting failed a request with "connection reset by peer" or "broken pipe".
+    request_queue_size = 64
+
+server = Server(('127.0.0.1', 0), Handler)
 (root / 'port').write_text(str(server.server_port))
 server.serve_forever()
