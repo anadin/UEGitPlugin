@@ -1001,6 +1001,23 @@ void SGitChangesView::DiscardSelection()
 	}
 }
 
+void SGitChangesView::StashSelection()
+{
+	const TSharedPtr<FGitWorkspaceModel> Model = WeakModel.Pin();
+	const TArray<FString> Paths = SelectedPaths();
+	if (!Model.IsValid() || Paths.IsEmpty() || Model->IsBusy())
+	{
+		return;
+	}
+	FString Message;
+	if (GitWorkspaceDialogs::AskForText(LOCTEXT("StashSelectionTitle", "Stash changes"),
+		FText::Format(LOCTEXT("StashSelectionPrompt", "Put your changes to {0} aside, new files included. Name the stash so you can find it later."), GitWorkspaceText::FileList(Paths)),
+		LOCTEXT("StashSelectionHint", "What were you working on?"), Message))
+	{
+		Model->StashChanges(Message, true, Paths);
+	}
+}
+
 void SGitChangesView::DiffSelection()
 {
 	const TSharedPtr<FGitWorkspaceModel> Model = WeakModel.Pin();
@@ -1123,6 +1140,9 @@ TSharedPtr<SWidget> SGitChangesView::OnContextMenu()
 	}
 	GitWorkspaceText::AddMenuEntry(Menu, LOCTEXT("DiscardMenu", "Discard changes…"), LOCTEXT("DiscardMenuTooltip", "Go back to the last committed version. (Delete)"),
 		FSlateIcon(StyleName, "RevisionControl.Actions.Revert"), FUIAction(FExecuteAction::CreateSP(this, &SGitChangesView::DiscardSelection)), GitWorkspaceText::DeleteKey());
+	Menu.AddMenuEntry(LOCTEXT("StashMenu", "Stash…"),
+		LOCTEXT("StashMenuTooltip", "Put these changes aside and go back to the last committed version. Bring them back from the Stashes tab. Loaded assets reload."),
+		FSlateIcon(StyleName, "RevisionControl.Shelved"), FUIAction(FExecuteAction::CreateSP(this, &SGitChangesView::StashSelection)));
 	Menu.EndSection();
 
 	Menu.BeginSection("Inspect", LOCTEXT("InspectSection", "Inspect"));

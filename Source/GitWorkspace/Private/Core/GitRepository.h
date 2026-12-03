@@ -79,6 +79,17 @@ namespace GitCore
 		}
 	};
 
+	/** A new directory of one command's own in the user's temp directory, deleted with all in it at the end of the scope. */
+	struct FScopedTempDirectory
+	{
+		UE_NONCOPYABLE(FScopedTempDirectory);
+		/** Purpose goes in the directory's name, such as "locks". */
+		explicit FScopedTempDirectory(const TCHAR* Purpose);
+		~FScopedTempDirectory();
+
+		FString Path;
+	};
+
 	/** Versions reported by `git version` and `git lfs version`; empty when the tool is missing. */
 	struct FToolVersions
 	{
@@ -215,8 +226,20 @@ namespace GitCore
 
 		// Stashes (GitRepositoryStash.cpp)
 		bool ReadStashes(TArray<FStashEntry>& Out, FString& OutError) const;
+		/** A stash's files; both names of a renamed one. */
 		bool ReadStashPaths(const FString& Selector, TArray<FString>& Out, FString& OutError) const;
-		FOpResult StashPush(const TArray<FString>& Paths, const FString& Message, bool bIncludeUntracked) const;
+		/** Puts all local changes aside, new files only with bIncludeUntracked. */
+		FOpResult StashPush(const FString& Message, bool bIncludeUntracked) const;
+		/**
+		 * Puts the changes to Paths aside, new files among them included, and puts those files back as they are at HEAD.
+		 * A renamed file's old name goes with it. Unlike `git stash push -- <paths>`, the stash holds only those files
+		 * (Git's also holds every staged change) and can hold a staged deletion or rename (Git's fails on one).
+		 */
+		FOpResult StashFiles(const TArray<FString>& Paths, const FString& Message) const;
+		/**
+		 * Applies a stash, or with bDrop applies and deletes it. bRestoreIndex stages again what was staged when it was
+		 * made; other staged changes are set aside meanwhile, as Git fails, unstaging them, when any is staged.
+		 */
 		FOpResult StashApply(const FString& Selector, bool bRestoreIndex, bool bDrop) const;
 		FOpResult StashDrop(const FString& Selector) const;
 

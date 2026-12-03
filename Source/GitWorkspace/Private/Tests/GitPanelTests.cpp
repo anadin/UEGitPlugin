@@ -652,6 +652,52 @@ bool FGitPanelBranchesAndStashesTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelStashSelectionTest, "GitWorkspace.Panel.StashSelection", PanelTestFlags)
+bool FGitPanelStashSelectionTest::RunTest(const FString&)
+{
+	GitTest::FFixture Fixture;
+	const FString Repo = Fixture.InitRepo();
+	GitTest::WriteFile(Repo, TEXT("a.txt"), TEXT("a\n"));
+	GitTest::WriteFile(Repo, TEXT("b.txt"), TEXT("b\n"));
+	GitTest::WriteFile(Repo, TEXT("old.txt"), TEXT("moved\n"));
+	GitTest::CommitAll(Repo, TEXT("base"));
+	GitTest::WriteFile(Repo, TEXT("a.txt"), TEXT("a changed\n"));
+	GitTest::WriteFile(Repo, TEXT("b.txt"), TEXT("b changed\n"));
+	GitTest::WriteFile(Repo, TEXT("new1.txt"), TEXT("new 1\n"));
+	GitTest::WriteFile(Repo, TEXT("new2.txt"), TEXT("new 2\n"));
+	GitTest::Git(Repo, {TEXT("mv"), TEXT("old.txt"), TEXT("moved.txt")});
+	GitTest::FScopedNoBackgroundFetch NoFetch;
+	FPanelFixture Panel(Repo);
+	Panel.Refresh();
+
+	// The Changes tab's right-click menu has it.
+	const TSharedRef<SGitChangesView> Changes = SNew(SGitChangesView, Panel.Model);
+	Changes->SelectPaths({TEXT("a.txt"), TEXT("new1.txt")});
+	const TSharedPtr<SWidget> Menu = Changes->OnContextMenu();
+	const TArray<FString> MenuTexts = Menu.IsValid() ? AllTexts(Menu.ToSharedRef()) : TArray<FString>();
+	TestTrue(TEXT("The menu has Stash: ") + GitTest::Joined(MenuTexts), GitTest::HasExactly(MenuTexts, TEXT("Stash…")));
+
+	// Only the selected files' changes go: an edit, a new file and a rename, whose file gets its old name back.
+	Panel.Model->StashChanges(TEXT("picked"), true, {TEXT("a.txt"), TEXT("new1.txt"), TEXT("moved.txt")});
+	TestTrue(TEXT("Stashing finishes"), Panel.WaitIdle());
+	TestEqualSensitive(TEXT("The selected edit was put aside"), GitTest::ReadFile(Repo, TEXT("a.txt")), FString(TEXT("a\n")));
+	TestFalse(TEXT("The selected new file was put aside"), GitTest::FileExists(Repo, TEXT("new1.txt")));
+	TestTrue(TEXT("The renamed file has its old name again"), GitTest::FileExists(Repo, TEXT("old.txt")) && !GitTest::FileExists(Repo, TEXT("moved.txt")));
+	TestEqualSensitive(TEXT("Nothing is left staged"), GitTest::Output(GitTest::Git(Repo, {TEXT("diff"), TEXT("--cached"), TEXT("--name-only")})), FString());
+	TestEqualSensitive(TEXT("The other edit stays"), GitTest::ReadFile(Repo, TEXT("b.txt")), FString(TEXT("b changed\n")));
+	TestTrue(TEXT("The other new file stays"), GitTest::FileExists(Repo, TEXT("new2.txt")));
+	TestEqualSensitive(TEXT("The stash has its name"), GitTest::Output(GitTest::Git(Repo, {TEXT("stash"), TEXT("list"), TEXT("--format=%s")})), FString(TEXT("On main: picked")));
+
+	// Brought back, the rename is staged again.
+	Panel.Model->ApplyStash(TEXT("stash@{0}"), true);
+	TestTrue(TEXT("Restoring finishes"), Panel.WaitIdle());
+	TestEqualSensitive(TEXT("The edit is back"), GitTest::ReadFile(Repo, TEXT("a.txt")), FString(TEXT("a changed\n")));
+	TestTrue(TEXT("The new file is back"), GitTest::FileExists(Repo, TEXT("new1.txt")));
+	TestEqualSensitive(TEXT("The rename is staged again"),
+		GitTest::Output(GitTest::Git(Repo, {TEXT("diff"), TEXT("--cached"), TEXT("--name-status"), TEXT("-M")})), FString(TEXT("R100\told.txt\tmoved.txt")));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelLocksAndDiscardTest, "GitWorkspace.Panel.LocksAndDiscard", PanelTestFlags)
 bool FGitPanelLocksAndDiscardTest::RunTest(const FString&)
 {

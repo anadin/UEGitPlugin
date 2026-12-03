@@ -3,11 +3,9 @@
 #include "GitParse.h"
 
 #include "Async/Async.h"
-#include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/FileHelper.h"
-#include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 
@@ -48,15 +46,6 @@ namespace GitCore
 			Call.Args.Append(MoveTemp(LfsArgs));
 			return Call;
 		}
-
-		/** A new directory of one command's own, deleted with all in it at the end of the scope. */
-		struct FScopedTempDirectory
-		{
-			UE_NONCOPYABLE(FScopedTempDirectory);
-			FString Path = FPaths::Combine(FPlatformProcess::UserTempDir(), TEXT("git-workspace-locks-") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
-			FScopedTempDirectory() { IFileManager::Get().MakeDirectory(*Path, true); }
-			~FScopedTempDirectory() { IFileManager::Get().DeleteDirectory(*Path, false, true); }
-		};
 
 		/**
 		 * A lock or unlock request. Git LFS rewrites its lock cache file in place after each, with no lock between processes:
@@ -240,7 +229,7 @@ namespace GitCore
 		// `locks --verify --json` can exit successfully with partial results after a server
 		// error (Git LFS 3.x). Require the plain verification to succeed into a private cache,
 		// then read that complete cache as JSON. A shared old cache is never trusted.
-		FScopedTempDirectory Cache;
+		FScopedTempDirectory Cache(TEXT("locks"));
 		FString SshSaid;
 		const FProcessResult Verified = RunLockCommand(Remote, LfsCall(Kind, Remote, {TEXT("locks"), TEXT("--verify"), TEXT("--remote=") + Remote}, Cache.Path), Cache.Path, SshSaid);
 		if (!Verified.Succeeded())
@@ -276,7 +265,7 @@ namespace GitCore
 		{
 			return FOpResult::Failure(FString::Printf(TEXT("Cannot lock \"%s\": it is not a file in this repository."), *Path));
 		}
-		FScopedTempDirectory Scratch;
+		FScopedTempDirectory Scratch(TEXT("locks"));
 		FString SshSaid;
 		const FGitCall Call = LockCall(Remote, {TEXT("lock"), TEXT("--json"), TEXT("--remote=") + Remote, TEXT("--"), Path}, bAlongsideOthers, Scratch);
 		const FProcessResult Result = RunLockCommand(Remote, Call, Scratch.Path, SshSaid);
@@ -307,7 +296,7 @@ namespace GitCore
 		{
 			Args.Add(TEXT("--force"));
 		}
-		FScopedTempDirectory Scratch;
+		FScopedTempDirectory Scratch(TEXT("locks"));
 		if (bAlongsideOthers)
 		{
 			// With an empty cache, Git LFS would first ask the server which file the lock is on: over SSH, one more sign-in.

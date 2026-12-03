@@ -416,7 +416,7 @@ bool FGitRepositoryStashBranchTest::RunTest(const FString&)
 	GitTest::WriteFile(Repo, TEXT("a.txt"), TEXT("working\n"));
 	GitTest::WriteFile(Repo, TEXT("b.txt"), TEXT("not stashed\n"));
 	GitTest::WriteFile(Repo, TEXT("new.txt"), TEXT("untracked\n"));
-	TestTrue(TEXT("Stash selected files"), Repository->StashPush({TEXT("a.txt"), TEXT("new.txt")}, TEXT("My stash"), true).bOk);
+	TestTrue(TEXT("Stash selected files"), Repository->StashFiles({TEXT("a.txt"), TEXT("new.txt")}, TEXT("My stash")).bOk);
 	TestEqualSensitive(TEXT("The stashed file is back to HEAD"), GitTest::ReadFile(Repo, TEXT("a.txt")), FString(TEXT("base\n")));
 	TestFalse(TEXT("The untracked file was stashed"), GitTest::FileExists(Repo, TEXT("new.txt")));
 	TestEqualSensitive(TEXT("Other files are untouched"), GitTest::ReadFile(Repo, TEXT("b.txt")), FString(TEXT("not stashed\n")));
@@ -446,6 +446,74 @@ bool FGitRepositoryStashBranchTest::RunTest(const FString&)
 	TestEqualSensitive(TEXT("The edit survives the refusal"), GitTest::ReadFile(Repo, TEXT("a.txt")), FString(TEXT("uncommitted\n")));
 	Repository->RestorePaths({TEXT("a.txt")});
 	TestTrue(TEXT("Switching back works"), Repository->SwitchBranch(TEXT("main")).bOk);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitRepositoryStashFilesTest, "GitWorkspace.Repository.StashSelectedFiles", RepositoryTestFlags)
+bool FGitRepositoryStashFilesTest::RunTest(const FString&)
+{
+	GitTest::FFixture Fixture;
+	const FString Repo = Fixture.InitRepo();
+	GitTest::Git(Repo, {TEXT("lfs"), TEXT("install"), TEXT("--local")});
+	GitTest::WriteFile(Repo, TEXT(".gitattributes"), TEXT("*.uasset filter=lfs diff=lfs merge=lfs -text\n"));
+	for (const TCHAR* Name : {TEXT("a"), TEXT("b"), TEXT("c"), TEXT("d"), TEXT("e"), TEXT("keep"), TEXT("old")})
+	{
+		GitTest::WriteFile(Repo, FString(Name) + TEXT(".txt"), FString(Name) + TEXT("\n"));
+	}
+	GitTest::WriteFile(Repo, TEXT("Content/Hero.uasset"), TEXT("hero v1\n"));
+	GitTest::CommitAll(Repo, TEXT("base"));
+	const GitCore::FGitRepositoryPtr Repository = GitTest::OpenRepository(*this, Repo);
+	if (!Repository.IsValid())
+	{
+		return false;
+	}
+
+	// Every kind of change, among the selected files and among the others.
+	GitTest::WriteFile(Repo, TEXT("a.txt"), TEXT("a edited\n"));
+	GitTest::WriteFile(Repo, TEXT("b.txt"), TEXT("b staged\n"));
+	GitTest::Git(Repo, {TEXT("add"), TEXT("b.txt")});
+	GitTest::WriteFile(Repo, TEXT("b.txt"), TEXT("b staged, then edited\n"));
+	GitTest::Git(Repo, {TEXT("rm"), TEXT("-q"), TEXT("c.txt")});
+	IFileManager::Get().Delete(*(Repo / TEXT("d.txt")));
+	GitTest::Git(Repo, {TEXT("mv"), TEXT("old.txt"), TEXT("moved.txt")});
+	GitTest::WriteFile(Repo, TEXT("Content/New/new1.txt"), TEXT("new 1\n"));
+	GitTest::WriteFile(Repo, TEXT("added.txt"), TEXT("added\n"));
+	GitTest::Git(Repo, {TEXT("add"), TEXT("added.txt")});
+	GitTest::WriteFile(Repo, TEXT("Content/Hero.uasset"), TEXT("hero v2\n"));
+	GitTest::WriteFile(Repo, TEXT("keep.txt"), TEXT("keep staged\n"));
+	GitTest::Git(Repo, {TEXT("add"), TEXT("keep.txt")});
+	GitTest::WriteFile(Repo, TEXT("e.txt"), TEXT("e edited\n"));
+	GitTest::WriteFile(Repo, TEXT("new2.txt"), TEXT("new 2\n"));
+	// Not trimmed: a line's first column is a space when nothing is staged.
+	auto Status = [&Repo]() { return GitTest::Git(Repo, {TEXT("status"), TEXT("--porcelain=v1"), TEXT("--untracked-files=all")}).StdoutText(); };
+	const FString Before = Status();
+
+	const GitCore::FOpResult Stashed = Repository->StashFiles({TEXT("a.txt"), TEXT("b.txt"), TEXT("c.txt"), TEXT("d.txt"), TEXT("moved.txt"),
+		TEXT("Content/New/new1.txt"), TEXT("added.txt"), TEXT("Content/Hero.uasset")}, TEXT("Picked"));
+	TestTrue(TEXT("The selected files are stashed: ") + Stashed.Message + TEXT(" ") + Stashed.Details, Stashed.bOk);
+	TestEqualSensitive(TEXT("Only the other changes are left, the staged one still staged"), Status(), FString(TEXT(" M e.txt\nM  keep.txt\n?? new2.txt\n")));
+	TestEqualSensitive(TEXT("The asset is back to its committed version"), GitTest::ReadFile(Repo, TEXT("Content/Hero.uasset")), FString(TEXT("hero v1\n")));
+	TestFalse(TEXT("The folder the new file was alone in went with it"), FPaths::DirectoryExists(Repo / TEXT("Content/New")));
+	TArray<FString> StashPaths;
+	FString Error;
+	TestTrue(TEXT("The stash's files are read"), Repository->ReadStashPaths(TEXT("stash@{0}"), StashPaths, Error));
+	StashPaths.Sort([](const FString& A, const FString& B) { return A.Compare(B, ESearchCase::CaseSensitive) < 0; });
+	TestEqualSensitive(TEXT("The stash holds the selected files and the renamed file's old name, and nothing else"), GitTest::Joined(StashPaths),
+		GitTest::Joined({TEXT("Content/Hero.uasset"), TEXT("Content/New/new1.txt"), TEXT("a.txt"), TEXT("added.txt"), TEXT("b.txt"), TEXT("c.txt"), TEXT("d.txt"),
+			TEXT("moved.txt"), TEXT("old.txt")}));
+	TestTrue(TEXT("The asset is stashed as a Git LFS pointer"),
+		GitTest::Output(GitTest::Git(Repo, {TEXT("show"), TEXT("stash@{0}:Content/Hero.uasset")})).StartsWith(TEXT("version https://git-lfs"), ESearchCase::CaseSensitive));
+	TestEqualSensitive(TEXT("It is named as Git names a stash"), GitTest::Output(GitTest::Git(Repo, {TEXT("stash"), TEXT("list"), TEXT("--format=%gs")})), FString(TEXT("On main: Picked")));
+
+	// Brought back while another file is staged, which Git alone fails at: every change is as it was, staged or not.
+	const GitCore::FOpResult Restored = Repository->StashApply(TEXT("stash@{0}"), true, true);
+	TestTrue(TEXT("The stash comes back: ") + Restored.Message + TEXT(" ") + Restored.Details, Restored.bOk);
+	TestEqualSensitive(TEXT("Every change is as it was"), Status(), Before);
+	TestEqualSensitive(TEXT("The staged version too"), GitTest::Output(GitTest::Git(Repo, {TEXT("show"), TEXT(":b.txt")})), FString(TEXT("b staged")));
+	TestEqualSensitive(TEXT("The asset's edit is back"), GitTest::ReadFile(Repo, TEXT("Content/Hero.uasset")), FString(TEXT("hero v2\n")));
+	TestTrue(TEXT("The stash was removed"), GitTest::Output(GitTest::Git(Repo, {TEXT("stash"), TEXT("list")})).IsEmpty());
+
+	TestFalse(TEXT("A file without changes is not stashed"), Repository->StashFiles({TEXT("nothing.txt")}, FString()).bOk);
 	return true;
 }
 

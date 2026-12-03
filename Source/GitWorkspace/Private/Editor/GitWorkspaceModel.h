@@ -126,7 +126,11 @@ public:
 	void SyncBranch();
 	/** Lean branching's Finish: asks, then merges the current branch into the main branch and switches to it. No file changes; nothing is pushed. */
 	void FinishBranch();
-	void StashChanges(const FString& Message, bool bIncludeUntracked);
+	/**
+	 * Puts local changes aside under Message: all of them, new files only with bIncludeUntracked. With Paths, only the
+	 * changes to those files, new ones among them included; a rename goes with the file it was renamed from.
+	 */
+	void StashChanges(const FString& Message, bool bIncludeUntracked, const TArray<FString>& Paths = TArray<FString>());
 	void ApplyStash(const FString& Selector, bool bDrop);
 	void DropStash(const FString& Selector);
 

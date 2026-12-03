@@ -3,6 +3,8 @@
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
+#include "HAL/PlatformProcess.h"
+#include "Misc/Guid.h"
 #include "Misc/Paths.h"
 
 namespace GitCore
@@ -90,6 +92,17 @@ namespace GitCore
 			}
 		}
 		return FString();
+	}
+
+	FScopedTempDirectory::FScopedTempDirectory(const TCHAR* Purpose)
+		: Path(FPaths::Combine(FPlatformProcess::UserTempDir(), FString::Printf(TEXT("git-workspace-%s-%s"), Purpose, *FGuid::NewGuid().ToString(EGuidFormats::Digits))))
+	{
+		IFileManager::Get().MakeDirectory(*Path, true);
+	}
+
+	FScopedTempDirectory::~FScopedTempDirectory()
+	{
+		IFileManager::Get().DeleteDirectory(*Path, false, true);
 	}
 
 	bool FToolVersions::IsGitSupported() const

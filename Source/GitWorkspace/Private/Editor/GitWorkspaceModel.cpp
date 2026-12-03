@@ -1383,10 +1383,10 @@ void FGitWorkspaceModel::FinishBranch()
 	});
 }
 
-void FGitWorkspaceModel::StashChanges(const FString& Message, bool bIncludeUntracked)
+void FGitWorkspaceModel::StashChanges(const FString& Message, bool bIncludeUntracked, const TArray<FString>& Paths)
 {
 	const FText Doing = LOCTEXT("Stashing", "Stashing changes…");
-	Run(Doing, ELane::Mutation, [bIncludeUntracked](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr&)
+	Run(Doing, ELane::Mutation, [bIncludeUntracked, Paths](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr&)
 	{
 		Session.RefreshStatus();
 		const GitCore::FSessionSnapshotRef Snapshot = Session.GetSnapshot();
@@ -1395,32 +1395,56 @@ void FGitWorkspaceModel::StashChanges(const FString& Message, bool bIncludeUntra
 			return FGitActionResult::Failure(LOCTEXT("StashMidOperation", "Finish the merge or rebase in progress (or resolve its conflicts) before stashing."));
 		}
 		FGitActionResult Prepared = FGitActionResult::Success();
+		auto Add = [&Prepared](const FString& Path)
+		{
+			if (!Path.IsEmpty() && !Prepared.Paths.ContainsByPredicate([&Path](const FString& Added) { return Added.Equals(Path, ESearchCase::CaseSensitive); }))
+			{
+				Prepared.Paths.Add(Path);
+			}
+		};
 		for (const GitCore::FStatusEntry& Entry : Snapshot->Status.Entries)
 		{
-			if (!Entry.bUntracked || bIncludeUntracked)
+			const bool bPicked = Paths.IsEmpty()
+				? !Entry.bUntracked || bIncludeUntracked
+				: Paths.ContainsByPredicate([&Entry](const FString& Path) { return Path.Equals(Entry.Path, ESearchCase::CaseSensitive); });
+			if (bPicked)
 			{
-				Prepared.Paths.Add(Entry.Path);
+				Add(Entry.Path);
+				// A rename's old name comes back with its file.
+				if (Entry.Index == TEXT('R'))
+				{
+					Add(Entry.OriginalPath);
+				}
 			}
 		}
 		if (Prepared.Paths.IsEmpty())
 		{
-			return FGitActionResult::Failure(LOCTEXT("NothingToStash", "There are no changes to stash."));
+			return FGitActionResult::Failure(Paths.IsEmpty() ? LOCTEXT("NothingToStash", "There are no changes to stash.")
+				: LOCTEXT("NothingSelectedToStash", "The selected files have no changes to stash."));
 		}
 		return Prepared;
 	},
-	[this, Doing, Message, bIncludeUntracked](const FGitActionResult& Prepared)
+	[this, Doing, Message, bIncludeUntracked, Paths](const FGitActionResult& Prepared)
 	{
 		if (!Prepared.bOk)
 		{
 			return;
 		}
 		// Stashing puts the files back to their committed versions, so loaded packages reload.
-		ApplyAndReload(Doing, Prepared.Paths, [Message, bIncludeUntracked](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr&)
+		ApplyAndReload(Doing, Prepared.Paths, [Message, bIncludeUntracked, Selected = Paths](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr&)
 		{
-			const GitCore::FOpResult Stashed = Session.GetRepository().StashPush({}, Message, bIncludeUntracked);
+			const GitCore::FOpResult Stashed = Selected.IsEmpty()
+				? Session.GetRepository().StashPush(Message, bIncludeUntracked)
+				: Session.GetRepository().StashFiles(Selected, Message);
 			Session.RefreshStatus();
 			Session.RefreshStashes();
-			return Stashed.bOk ? FGitActionResult::Success(LOCTEXT("Stashed", "Your changes were stashed.")) : FGitActionResult::FromOp(Stashed);
+			if (!Stashed.bOk)
+			{
+				return FGitActionResult::FromOp(Stashed);
+			}
+			return FGitActionResult::Success(Selected.IsEmpty()
+				? LOCTEXT("Stashed", "Your changes were stashed.")
+				: FText::Format(LOCTEXT("StashedFiles", "Your changes to {0} were stashed."), GitWorkspaceText::FileList(Selected)));
 		});
 	}, true);
 }

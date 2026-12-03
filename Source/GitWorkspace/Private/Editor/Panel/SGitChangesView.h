@@ -149,6 +149,8 @@ private:
 	/** A list's header button: stages or unstages its selected files, or every file it lists when none is selected. */
 	void StageFromHeader(FGitChangeItem::EGroup Group);
 	void DiscardSelection();
+	/** Asks for a name, then puts the selected files' changes aside, new files among them included. */
+	void StashSelection();
 	void DiffSelection();
 	void LockSelection(bool bLock, bool bForce);
 	/** Takes over the selected files' locks you took in another clone, worktree or computer. */

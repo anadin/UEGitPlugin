@@ -1076,7 +1076,7 @@ bool FGitWorkspaceSyncWorker::Execute(FGitWorkspaceCommand& Command)
 	const FString StashName = TEXT("Local changes set aside by Pull");
 	if (Plan.bStash)
 	{
-		const FOpResult Stashed = Repository.StashPush({}, StashName, false);
+		const FOpResult Stashed = Repository.StashPush(StashName, false);
 		if (!Stashed.bOk)
 		{
 			Command.AddError(FText::Format(LOCTEXT("SyncStashFailed", "Nothing was changed: your local changes could not be set aside. {0}"), FText::FromString(Stashed.Message)));
