@@ -25,6 +25,8 @@ namespace GitWorkspaceDialogs
 	 */
 	bool AskForText(const FText& Title, const FText& Prompt, const FText& Hint, FString& InOutValue, TFunction<FText(const FString&)> Validate = nullptr,
 		bool bSpacesAsDashes = false);
+	/** Asks what to name a stash of the changes to Paths. False when cancelled. */
+	bool AskForStashName(const TArray<FString>& Paths, FString& OutName);
 	/** For a text box's OnKeyCharHandler: a space typed into it types a dash instead, as Git clients do in branch names. */
 	FReply TypeDashForSpace(const FGeometry& Geometry, const FCharacterEvent& Event);
 	/** Text as a branch name takes it: trimmed, with its spaces (and other blanks) as dashes. */

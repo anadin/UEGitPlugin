@@ -1098,6 +1098,28 @@ TArray<FString> FGitWorkspaceModel::GetFilesInFolders(const TArray<FString>& Rel
 	return Sorted;
 }
 
+TArray<FString> FGitWorkspaceModel::GetChangedFilesOfAssets(const TArray<FString>& RelativePaths) const
+{
+	// A path in the editor's spelling names the file Git spells differently only in letter case.
+	auto IsAsset = [&RelativePaths](const FString& Path)
+	{
+		return RelativePaths.ContainsByPredicate([&Path](const FString& Asset) { return Asset.Equals(Path, GitCore::PathCase()); });
+	};
+	TArray<FString> Files;
+	for (const GitCore::FStatusEntry& Entry : GetSnapshot()->Status.Entries)
+	{
+		// A World Partition actor or object is in a folder named after its level: Content/__ExternalActors__/Maps/Main/...
+		// belongs to Content/Maps/Main.umap.
+		const bool bOfLevel = IsExternalPackage(Entry.Path)
+			&& IsAsset(OutsideExternalFolder(GitWorkspaceText::TreeFolder(Entry.Path)) + FPackageName::GetMapPackageExtension());
+		if (bOfLevel || IsAsset(Entry.Path))
+		{
+			Files.Add(Entry.Path);
+		}
+	}
+	return Files;
+}
+
 void FGitWorkspaceModel::ClaimLocks(const TArray<FString>& Paths)
 {
 	Run(LOCTEXT("Claiming", "Claiming locks…"), ELane::Mutation, [Paths](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr&)

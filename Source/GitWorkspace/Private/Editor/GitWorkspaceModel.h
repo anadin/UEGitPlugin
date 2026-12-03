@@ -108,6 +108,11 @@ public:
 	/** The packages in repository folders (and theirs, all the way down) and the files locked there: what a folder's lock actions act on. */
 	TArray<FString> GetFilesInFolders(const TArray<FString>& RelativeFolders) const;
 	/**
+	 * What stashing these assets puts aside: the changed files among RelativePaths, and the changed World Partition actors
+	 * and objects of the levels among them, which are saved as files of their own.
+	 */
+	TArray<FString> GetChangedFilesOfAssets(const TArray<FString>& RelativePaths) const;
+	/**
 	 * Takes over your locks on Paths that were taken in another clone, worktree or computer, so the
 	 * files can be saved and checked in here. Nothing is sent to the server.
 	 */

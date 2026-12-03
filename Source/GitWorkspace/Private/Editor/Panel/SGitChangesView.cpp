@@ -1010,9 +1010,7 @@ void SGitChangesView::StashSelection()
 		return;
 	}
 	FString Message;
-	if (GitWorkspaceDialogs::AskForText(LOCTEXT("StashSelectionTitle", "Stash changes"),
-		FText::Format(LOCTEXT("StashSelectionPrompt", "Put your changes to {0} aside, new files included. Name the stash so you can find it later."), GitWorkspaceText::FileList(Paths)),
-		LOCTEXT("StashSelectionHint", "What were you working on?"), Message))
+	if (GitWorkspaceDialogs::AskForStashName(Paths, Message))
 	{
 		Model->StashChanges(Message, true, Paths);
 	}

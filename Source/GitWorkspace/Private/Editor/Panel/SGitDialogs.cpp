@@ -1,5 +1,6 @@
 // Copyright UEGitPlugin contributors. Distributed under the MIT license.
 #include "SGitDialogs.h"
+#include "Editor/GitWorkspaceText.h"
 
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/App.h"
@@ -491,6 +492,13 @@ namespace GitWorkspaceDialogs
 			InOutValue = Taken();
 		}
 		return bAccepted;
+	}
+
+	bool AskForStashName(const TArray<FString>& Paths, FString& OutName)
+	{
+		return AskForText(LOCTEXT("StashFilesTitle", "Stash changes"),
+			FText::Format(LOCTEXT("StashFilesPrompt", "Put your changes to {0} aside, new files included. Name the stash so you can find it later."), GitWorkspaceText::FileList(Paths)),
+			LOCTEXT("StashFilesHint", "What were you working on?"), OutName);
 	}
 }
 

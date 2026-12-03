@@ -698,6 +698,46 @@ bool FGitPanelStashSelectionTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelStashAssetsTest, "GitWorkspace.Panel.StashAssets", PanelTestFlags)
+bool FGitPanelStashAssetsTest::RunTest(const FString&)
+{
+	GitTest::FFixture Fixture;
+	const FString Repo = Fixture.InitRepo();
+	const FString Main = TEXT("Content/Maps/Main.umap");
+	const FString MainActor = TEXT("Content/__ExternalActors__/Maps/Main/A/7Q/0F2KD8XN3PZ4W1.uasset");
+	const FString MainObject = TEXT("Content/__ExternalObjects__/Maps/Main/B/3X/1ABCDEF.uasset");
+	const FString OtherActor = TEXT("Content/__ExternalActors__/Maps/Other/C/4Y/2BCDEFG.uasset");
+	const FString Crate = TEXT("Content/Props/Crate.uasset");
+	const FString Barrel = TEXT("Content/Props/Barrel.uasset");
+	for (const FString& File : {Main, MainActor, MainObject, OtherActor, Crate, Barrel})
+	{
+		GitTest::WriteFile(Repo, File, File + TEXT("\n"));
+	}
+	GitTest::CommitAll(Repo, TEXT("base"));
+	// Only the level's actors and objects changed, as when actors are moved in a World Partition level; one is new.
+	const FString NewActor = TEXT("Content/__ExternalActors__/Maps/Main/D/5Z/3CDEFGH.uasset");
+	for (const FString& File : {MainActor, NewActor, MainObject, OtherActor, Crate})
+	{
+		GitTest::WriteFile(Repo, File, TEXT("changed\n"));
+	}
+	GitTest::FScopedNoBackgroundFetch NoFetch;
+	FPanelFixture Panel(Repo);
+	Panel.Refresh();
+
+	// What the Content Browser's Stash… takes for the selected assets.
+	TArray<FString> Changed = Panel.Model->GetChangedFilesOfAssets({Main, Crate, Barrel});
+	Changed.Sort([](const FString& A, const FString& B) { return A.Compare(B, ESearchCase::CaseSensitive) < 0; });
+	TestEqualSensitive(TEXT("The changed assets and the level's actors and objects, but not another level's"), GitTest::Joined(Changed),
+		GitTest::Joined({Crate, MainActor, NewActor, MainObject}));
+	TestTrue(TEXT("An asset without changes has nothing to stash"), Panel.Model->GetChangedFilesOfAssets({Barrel}).IsEmpty());
+
+	Panel.Model->StashChanges(TEXT("Level work"), true, Changed);
+	TestTrue(TEXT("Stashing finishes"), Panel.WaitIdle());
+	TestEqualSensitive(TEXT("Only the other level's actor is left changed"),
+		GitTest::Git(Repo, {TEXT("status"), TEXT("--porcelain=v1"), TEXT("--untracked-files=all")}).StdoutText(), TEXT(" M ") + OtherActor + TEXT("\n"));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelLocksAndDiscardTest, "GitWorkspace.Panel.LocksAndDiscard", PanelTestFlags)
 bool FGitPanelLocksAndDiscardTest::RunTest(const FString&)
 {

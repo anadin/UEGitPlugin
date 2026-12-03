@@ -4,6 +4,7 @@
 #include "GitWorkspaceModule.h"
 #include "GitWorkspaceModel.h"
 #include "GitWorkspaceText.h"
+#include "Panel/SGitDialogs.h"
 #include "Panel/SGitPanel.h"
 #include "Provider/GitWorkspaceUserSettings.h"
 
@@ -207,6 +208,16 @@ namespace
 		int32 Submittable = 0;
 	};
 
+	/** A menu entry that starts a Git action waits while another runs. */
+	FCanExecuteAction WhenNotBusy()
+	{
+		return FCanExecuteAction::CreateLambda([]()
+		{
+			const FGitWorkspaceModel* Model = FGitWorkspaceModel::Get();
+			return Model && !Model->IsBusy();
+		});
+	}
+
 	/**
 	 * Lock, Claim Lock (for assets) and Unlock, each for the files it applies to. bFolders: the files are a folder's, and each
 	 * entry says how many it acts on.
@@ -214,11 +225,7 @@ namespace
 	void AddLockEntries(FToolMenuSection& Section, const FGitWorkspaceModel::FLockChoices& Choices, bool bFolders)
 	{
 		const FName StyleName = FRevisionControlStyleManager::GetStyleSetName();
-		const FCanExecuteAction NotBusy = FCanExecuteAction::CreateLambda([]()
-		{
-			const FGitWorkspaceModel* Model = FGitWorkspaceModel::Get();
-			return Model && !Model->IsBusy();
-		});
+		const FCanExecuteAction NotBusy = WhenNotBusy();
 		auto Label = [bFolders](const FText& Action, int32 Count)
 		{
 			return bFolders ? FText::Format(LOCTEXT("FolderLockAction", "{0} {1} {1}|plural(one=Asset,other=Assets)"), Action, Count) : Action;
@@ -294,6 +301,24 @@ namespace
 			}
 		}
 		AddLockEntries(Section, Workspace->GetLockChoices(Paths), false);
+
+		// Stash…, for the assets with changes. A level's World Partition actors and objects, files of their own, go with it.
+		const TArray<FString> Changed = Workspace->GetChangedFilesOfAssets(Paths);
+		if (!Changed.IsEmpty())
+		{
+			Section.AddMenuEntry("GitStash", LOCTEXT("StashAssets", "Stash…"),
+				LOCTEXT("StashAssetsTooltip", "Put these assets' changes aside, with a level's World Partition actors, and go back to their last committed versions. Bring them back from the Git panel's Stashes tab."),
+				FSlateIcon(FRevisionControlStyleManager::GetStyleSetName(), "RevisionControl.Shelved"),
+				FUIAction(FExecuteAction::CreateLambda([Changed]()
+				{
+					FGitWorkspaceModel* Model = FGitWorkspaceModel::Get();
+					FString Name;
+					if (Model && !Model->IsBusy() && GitWorkspaceDialogs::AskForStashName(Changed, Name))
+					{
+						Model->StashChanges(Name, true, Changed);
+					}
+				}), WhenNotBusy()));
+		}
 	}
 
 	/** Lock and Unlock for the assets in the selected folders, all the way down. */
