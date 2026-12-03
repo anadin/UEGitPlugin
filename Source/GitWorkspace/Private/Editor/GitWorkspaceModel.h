@@ -112,6 +112,8 @@ public:
 	 * and objects of the levels among them, which are saved as files of their own.
 	 */
 	TArray<FString> GetChangedFilesOfAssets(const TArray<FString>& RelativePaths) const;
+	/** As GetChangedFilesOfAssets, for the files in repository folders (and theirs, all the way down). */
+	TArray<FString> GetChangedFilesInFolders(const TArray<FString>& RelativeFolders) const;
 	/**
 	 * Takes over your locks on Paths that were taken in another clone, worktree or computer, so the
 	 * files can be saved and checked in here. Nothing is sent to the server.

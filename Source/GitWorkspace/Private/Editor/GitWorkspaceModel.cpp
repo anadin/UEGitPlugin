@@ -1058,21 +1058,49 @@ FGitWorkspaceModel::FLockChoices FGitWorkspaceModel::GetLockChoices(const TArray
 	return Choices;
 }
 
+namespace
+{
+	/** Whether a path is in one of these repository folders, all the way down. */
+	TFunction<bool(const FString&)> InFoldersTest(const TArray<FString>& RelativeFolders)
+	{
+		TArray<FString> Prefixes;
+		for (const FString& Folder : RelativeFolders)
+		{
+			if (!Folder.IsEmpty())
+			{
+				Prefixes.Add(Folder.EndsWith(TEXT("/")) ? Folder : Folder + TEXT("/"));
+			}
+		}
+		// A folder named in the editor's spelling holds the files Git spells differently only in letter case.
+		return [Starts = MoveTemp(Prefixes)](const FString& Path)
+		{
+			return Starts.ContainsByPredicate([&Path](const FString& Prefix) { return Path.StartsWith(Prefix, GitCore::PathCase()); });
+		};
+	}
+
+	/**
+	 * The changed files IsPicked takes, and the changed World Partition actors and objects of the levels it takes. Those are
+	 * in a folder named after their level: Content/__ExternalActors__/Maps/Main/... belongs to Content/Maps/Main.umap.
+	 */
+	TArray<FString> ChangedFilesWhere(const GitCore::FSessionSnapshot& Snapshot, TFunctionRef<bool(const FString&)> IsPicked)
+	{
+		TArray<FString> Files;
+		for (const GitCore::FStatusEntry& Entry : Snapshot.Status.Entries)
+		{
+			const bool bOfLevel = IsExternalPackage(Entry.Path)
+				&& IsPicked(OutsideExternalFolder(GitWorkspaceText::TreeFolder(Entry.Path)) + FPackageName::GetMapPackageExtension());
+			if (bOfLevel || IsPicked(Entry.Path))
+			{
+				Files.Add(Entry.Path);
+			}
+		}
+		return Files;
+	}
+}
+
 TArray<FString> FGitWorkspaceModel::GetFilesInFolders(const TArray<FString>& RelativeFolders) const
 {
-	TArray<FString> Prefixes;
-	for (const FString& Folder : RelativeFolders)
-	{
-		if (!Folder.IsEmpty())
-		{
-			Prefixes.Add(Folder.EndsWith(TEXT("/")) ? Folder : Folder + TEXT("/"));
-		}
-	}
-	// A folder named in the editor's spelling holds the files Git spells differently only in letter case.
-	auto InFolders = [&Prefixes](const FString& Path)
-	{
-		return Prefixes.ContainsByPredicate([&Path](const FString& Prefix) { return Path.StartsWith(Prefix, GitCore::PathCase()); });
-	};
+	const TFunction<bool(const FString&)> InFolders = InFoldersTest(RelativeFolders);
 	const GitCore::FSessionSnapshotRef Snapshot = GetSnapshot();
 	TSet<FString> Files;
 	if (Snapshot->Tracked.IsValid())
@@ -1101,23 +1129,15 @@ TArray<FString> FGitWorkspaceModel::GetFilesInFolders(const TArray<FString>& Rel
 TArray<FString> FGitWorkspaceModel::GetChangedFilesOfAssets(const TArray<FString>& RelativePaths) const
 {
 	// A path in the editor's spelling names the file Git spells differently only in letter case.
-	auto IsAsset = [&RelativePaths](const FString& Path)
+	return ChangedFilesWhere(*GetSnapshot(), [&RelativePaths](const FString& Path)
 	{
 		return RelativePaths.ContainsByPredicate([&Path](const FString& Asset) { return Asset.Equals(Path, GitCore::PathCase()); });
-	};
-	TArray<FString> Files;
-	for (const GitCore::FStatusEntry& Entry : GetSnapshot()->Status.Entries)
-	{
-		// A World Partition actor or object is in a folder named after its level: Content/__ExternalActors__/Maps/Main/...
-		// belongs to Content/Maps/Main.umap.
-		const bool bOfLevel = IsExternalPackage(Entry.Path)
-			&& IsAsset(OutsideExternalFolder(GitWorkspaceText::TreeFolder(Entry.Path)) + FPackageName::GetMapPackageExtension());
-		if (bOfLevel || IsAsset(Entry.Path))
-		{
-			Files.Add(Entry.Path);
-		}
-	}
-	return Files;
+	});
+}
+
+TArray<FString> FGitWorkspaceModel::GetChangedFilesInFolders(const TArray<FString>& RelativeFolders) const
+{
+	return ChangedFilesWhere(*GetSnapshot(), InFoldersTest(RelativeFolders));
 }
 
 void FGitWorkspaceModel::ClaimLocks(const TArray<FString>& Paths)

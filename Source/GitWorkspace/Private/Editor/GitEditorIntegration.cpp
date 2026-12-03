@@ -268,6 +268,32 @@ namespace
 		}
 	}
 
+	/**
+	 * Stash…, for Changed: the changed files of the selected assets, or with bFolders those in the selected folders, which
+	 * the entry counts. A level's World Partition actors and objects, files of their own, are among them.
+	 */
+	void AddStashEntry(FToolMenuSection& Section, const TArray<FString>& Changed, bool bFolders)
+	{
+		if (Changed.IsEmpty())
+		{
+			return;
+		}
+		Section.AddMenuEntry("GitStash",
+			bFolders ? FText::Format(LOCTEXT("FolderStash", "Stash {0} {0}|plural(one=File,other=Files)…"), Changed.Num()) : LOCTEXT("StashAssets", "Stash…"),
+			bFolders ? LOCTEXT("FolderStashTooltip", "Put the changes in these folders aside, with their levels' World Partition actors, and go back to the last committed versions. Bring them back from the Git panel's Stashes tab.")
+				: LOCTEXT("StashAssetsTooltip", "Put these assets' changes aside, with a level's World Partition actors, and go back to their last committed versions. Bring them back from the Git panel's Stashes tab."),
+			FSlateIcon(FRevisionControlStyleManager::GetStyleSetName(), "RevisionControl.Shelved"),
+			FUIAction(FExecuteAction::CreateLambda([Changed]()
+			{
+				FGitWorkspaceModel* Model = FGitWorkspaceModel::Get();
+				FString Name;
+				if (Model && !Model->IsBusy() && GitWorkspaceDialogs::AskForStashName(Changed, Name))
+				{
+					Model->StashChanges(Name, true, Changed);
+				}
+			}), WhenNotBusy()));
+	}
+
 	void AddContentBrowserEntry(UToolMenu* Menu)
 	{
 		const UContentBrowserAssetContextMenuContext* Context = Menu->FindContext<UContentBrowserAssetContextMenuContext>();
@@ -301,27 +327,10 @@ namespace
 			}
 		}
 		AddLockEntries(Section, Workspace->GetLockChoices(Paths), false);
-
-		// Stash…, for the assets with changes. A level's World Partition actors and objects, files of their own, go with it.
-		const TArray<FString> Changed = Workspace->GetChangedFilesOfAssets(Paths);
-		if (!Changed.IsEmpty())
-		{
-			Section.AddMenuEntry("GitStash", LOCTEXT("StashAssets", "Stash…"),
-				LOCTEXT("StashAssetsTooltip", "Put these assets' changes aside, with a level's World Partition actors, and go back to their last committed versions. Bring them back from the Git panel's Stashes tab."),
-				FSlateIcon(FRevisionControlStyleManager::GetStyleSetName(), "RevisionControl.Shelved"),
-				FUIAction(FExecuteAction::CreateLambda([Changed]()
-				{
-					FGitWorkspaceModel* Model = FGitWorkspaceModel::Get();
-					FString Name;
-					if (Model && !Model->IsBusy() && GitWorkspaceDialogs::AskForStashName(Changed, Name))
-					{
-						Model->StashChanges(Name, true, Changed);
-					}
-				}), WhenNotBusy()));
-		}
+		AddStashEntry(Section, Workspace->GetChangedFilesOfAssets(Paths), false);
 	}
 
-	/** Lock and Unlock for the assets in the selected folders, all the way down. */
+	/** Lock, Unlock and Stash for the assets in the selected folders, all the way down. */
 	void AddContentBrowserFolderEntries(UToolMenu* Menu)
 	{
 		const UContentBrowserFolderContext* Context = Menu->FindContext<UContentBrowserFolderContext>();
@@ -346,12 +355,14 @@ namespace
 			}
 		}
 		const FGitWorkspaceModel::FLockChoices Choices = Workspace->GetLockChoices(Workspace->GetFilesInFolders(Folders));
-		if (Choices.Lock.IsEmpty() && Choices.Unlock.IsEmpty())
+		const TArray<FString> Changed = Workspace->GetChangedFilesInFolders(Folders);
+		if (Choices.Lock.IsEmpty() && Choices.Unlock.IsEmpty() && Changed.IsEmpty())
 		{
 			return;
 		}
 		FToolMenuSection& Section = Menu->AddSection("GitWorkspaceLocks", LOCTEXT("GitSection", "Git"));
 		AddLockEntries(Section, Choices, true);
+		AddStashEntry(Section, Changed, true);
 	}
 
 	void RegisterMenus()

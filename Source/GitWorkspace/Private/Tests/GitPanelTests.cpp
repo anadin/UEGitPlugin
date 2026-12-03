@@ -709,7 +709,8 @@ bool FGitPanelStashAssetsTest::RunTest(const FString&)
 	const FString OtherActor = TEXT("Content/__ExternalActors__/Maps/Other/C/4Y/2BCDEFG.uasset");
 	const FString Crate = TEXT("Content/Props/Crate.uasset");
 	const FString Barrel = TEXT("Content/Props/Barrel.uasset");
-	for (const FString& File : {Main, MainActor, MainObject, OtherActor, Crate, Barrel})
+	const FString Theme = TEXT("Content/Audio/Theme.uasset");
+	for (const FString& File : {Main, MainActor, MainObject, OtherActor, Crate, Barrel, Theme})
 	{
 		GitTest::WriteFile(Repo, File, File + TEXT("\n"));
 	}
@@ -730,6 +731,13 @@ bool FGitPanelStashAssetsTest::RunTest(const FString&)
 	TestEqualSensitive(TEXT("The changed assets and the level's actors and objects, but not another level's"), GitTest::Joined(Changed),
 		GitTest::Joined({Crate, MainActor, NewActor, MainObject}));
 	TestTrue(TEXT("An asset without changes has nothing to stash"), Panel.Model->GetChangedFilesOfAssets({Barrel}).IsEmpty());
+
+	// What it takes for selected folders, all the way down: the levels there take their actors and objects too.
+	TArray<FString> InMaps = Panel.Model->GetChangedFilesInFolders({TEXT("Content/Maps")});
+	InMaps.Sort([](const FString& A, const FString& B) { return A.Compare(B, ESearchCase::CaseSensitive) < 0; });
+	TestEqualSensitive(TEXT("A folder's levels take their actors and objects"), GitTest::Joined(InMaps), GitTest::Joined({MainActor, NewActor, OtherActor, MainObject}));
+	TestEqualSensitive(TEXT("A folder's own changed files"), GitTest::Joined(Panel.Model->GetChangedFilesInFolders({TEXT("Content/Props")})), Crate);
+	TestTrue(TEXT("A folder without changes has nothing to stash"), Panel.Model->GetChangedFilesInFolders({TEXT("Content/Audio")}).IsEmpty());
 
 	Panel.Model->StashChanges(TEXT("Level work"), true, Changed);
 	TestTrue(TEXT("Stashing finishes"), Panel.WaitIdle());
