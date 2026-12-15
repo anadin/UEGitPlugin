@@ -78,8 +78,8 @@ public:
 
 	void Stage(const TArray<FString>& Paths);
 	void Unstage(const TArray<FString>& Paths);
-	/** Commits the index as the user last saw it; refuses if HEAD or the index changed since. A push asks first as Push does. */
-	void Commit(const FString& Message, bool bPush, TFunction<void(bool bCommitted)> OnDone = nullptr);
+	/** Commits the reviewed index. Release Locks applies when these files are pushed, now or later. */
+	void Commit(const FString& Message, bool bPush, bool bReleaseLocks = true, TFunction<void(bool bCommitted)> OnDone = nullptr);
 	/** Discards local changes. Packages are reverted through the editor, which reloads them. */
 	void Discard(const TArray<FString>& Paths);
 	/**

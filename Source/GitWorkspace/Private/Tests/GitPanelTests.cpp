@@ -31,6 +31,7 @@
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 #include "Widgets/Input/SSearchBox.h"
@@ -276,7 +277,7 @@ bool FGitPanelStageCommitPushTest::RunTest(const FString&)
 	}
 
 	bool bCommitted = false;
-	Panel.Model->Commit(TEXT("Panel commit"), false, [&bCommitted](bool bDone) { bCommitted = bDone; });
+	Panel.Model->Commit(TEXT("Panel commit"), false, true, [&bCommitted](bool bDone) { bCommitted = bDone; });
 	TestTrue(TEXT("The commit finishes"), Panel.WaitIdle());
 	TestTrue(TEXT("The commit is reported"), bCommitted);
 	TestEqualSensitive(TEXT("The staged file was committed"), PanelSubject(Repo), FString(TEXT("Panel commit")));
@@ -290,10 +291,13 @@ bool FGitPanelStageCommitPushTest::RunTest(const FString&)
 	// The commit bar has one button: it commits, and pushes as well only while Option (Alt) is held over it.
 	const TSharedPtr<SMultiLineEditableTextBox> MessageBox = StaticCastSharedPtr<SMultiLineEditableTextBox>(FindTagged(Widget, TEXT("GitPanel.Changes.Message")));
 	const TSharedPtr<SButton> CommitButton = StaticCastSharedPtr<SButton>(FindTagged(Widget, TEXT("GitPanel.Changes.Commit")));
-	if (!TestTrue(TEXT("The commit bar is tagged"), MessageBox.IsValid() && CommitButton.IsValid()))
+	const TSharedPtr<SCheckBox> ReleaseLocks = StaticCastSharedPtr<SCheckBox>(FindTagged(Widget, TEXT("GitPanel.Changes.ReleaseLocks")));
+	if (!TestTrue(TEXT("The commit bar is tagged"), MessageBox.IsValid() && CommitButton.IsValid() && ReleaseLocks.IsValid()))
 	{
 		return false;
 	}
+	TestTrue(TEXT("Release Locks starts checked"), ReleaseLocks->IsChecked());
+	TestEqualSensitive(TEXT("The lock option has a label"), FirstText(ReleaseLocks.ToSharedRef()), FString(TEXT("Release Locks")));
 	Panel.Model->Stage({TEXT("Content/Hero.uasset")});
 	Panel.WaitUntil([](const GitCore::FSessionSnapshot& Snapshot) { return Snapshot.Status.StagedCount() == 1; });
 	MessageBox->SetText(FText::FromString(TEXT("Hero")));
@@ -333,6 +337,97 @@ bool FGitPanelStageCommitPushTest::RunTest(const FString&)
 	Panel.WaitIdle();
 	TestEqualSensitive(TEXT("Nothing was committed"), PanelHead(Repo), Before);
 	TestTrue(TEXT("The refusal is shown"), Panel.Model->GetLastFailure().IsSet());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelReleaseLocksTest, "GitWorkspace.Panel.ReleaseLocks", PanelTestFlags)
+bool FGitPanelReleaseLocksTest::RunTest(const FString&)
+{
+	GitTest::FLockedTeam Team(*this);
+	if (!Team.IsReady())
+	{
+		return false;
+	}
+	GitTest::FScopedNoBackgroundFetch NoFetch;
+	const FString Hero = TEXT("Content/Hero.uasset");
+	const FString Map = TEXT("Content/Map.umap");
+	const FString Before = PanelHead(Team.Origin, TEXT("main"));
+	auto Stage = [this, &Team](FPanelFixture& Panel, const TArray<FString>& Files, const FString& Version)
+	{
+		for (const FString& File : Files)
+		{
+			GitTest::WriteFile(Team.Alice, File, File + Version);
+		}
+		Panel.Refresh();
+		Panel.Model->Stage(Files);
+		TestTrue(TEXT("The edits are staged"), Panel.WaitUntil([&Files](const GitCore::FSessionSnapshot& Snapshot)
+		{
+			return Snapshot.Status.StagedCount() == Files.Num();
+		}));
+	};
+	{
+		FPanelFixture Panel(Team.Alice);
+		Panel.Refresh();
+		Panel.Model->Lock({Hero, Map});
+		if (!TestTrue(TEXT("Both files are locked"), Panel.WaitIdle() && Panel.Provider.Snapshot()->LocksTakenHere.Num() == 2))
+		{
+			return false;
+		}
+		const TSharedRef<SGitChangesView> View = SNew(SGitChangesView, Panel.Model);
+		const auto Release = StaticCastSharedPtr<SCheckBox>(FindTagged(View, TEXT("GitPanel.Changes.ReleaseLocks")));
+		const auto Message = StaticCastSharedPtr<SMultiLineEditableTextBox>(FindTagged(View, TEXT("GitPanel.Changes.Message")));
+		const auto Commit = StaticCastSharedPtr<SButton>(FindTagged(View, TEXT("GitPanel.Changes.Commit")));
+		if (!TestTrue(TEXT("Release Locks starts enabled and checked"), Release && Release->IsEnabled() && Release->IsChecked() && Message && Commit))
+		{
+			return false;
+		}
+		Stage(Panel, {Hero, Map}, TEXT("v2\n"));
+		Message->SetText(FText::FromString(TEXT("Both assets")));
+		Commit->SimulateClick();
+		TestTrue(TEXT("A local commit keeps both locks"), Panel.WaitIdle() && Panel.Provider.Snapshot()->LocksTakenHere.Num() == 2);
+		TestEqualSensitive(TEXT("Release Locks does not push"), PanelHead(Team.Origin, TEXT("main")), Before);
+
+		// Only the map's most recent choice changes. The hero should still be released.
+		Stage(Panel, {Map}, TEXT("v3\n"));
+		Release->ToggleCheckedState();
+		Message->SetText(FText::FromString(TEXT("Keep the map")));
+		Commit->SimulateClick();
+		TestTrue(TEXT("The second commit finishes"), Panel.WaitIdle() && !Panel.Model->GetLastFailure().IsSet());
+		TestEqualSensitive(TEXT("The map was committed"), PanelSubject(Team.Alice), FString(TEXT("Keep the map")));
+	}
+	FPanelFixture Panel(Team.Alice);
+	Panel.Refresh();
+	Panel.Model->Push();
+	TestTrue(TEXT("A later Push after reopening succeeds"), Panel.WaitIdle() && !Panel.Model->GetLastFailure().IsSet());
+	GitCore::FLockSnapshot Server;
+	const auto& Repository = Panel.Provider->GetSession()->GetRepository();
+	TestTrue(TEXT("Only the unticked file stays locked on the server"), Repository.VerifyLocks(TEXT("origin"), GitCore::ECallKind::UserNetwork, Server)
+		&& !Server.Find(Hero) && Server.Find(Map));
+
+	Stage(Panel, {Map}, TEXT("v4\n"));
+	GitTest::WriteFile(Team.Alice, Map, TEXT("more local edits\n"));
+	Panel.Model->Commit(TEXT("Only the staged map"), true);
+	TestTrue(TEXT("Unstaged edits keep the lock after a successful push"), Panel.WaitIdle() && !Panel.Model->GetLastFailure().IsSet()
+		&& Panel.Provider.Snapshot()->Locks.Find(Map));
+
+	Stage(Panel, {Map}, TEXT("v5\n"));
+	Panel.Model->Commit(TEXT("Finished map"), true);
+	TestTrue(TEXT("Commit and push succeeds"), Panel.WaitIdle() && !Panel.Model->GetLastFailure().IsSet());
+	TestTrue(TEXT("The clean map's lock is released"), Repository.VerifyLocks(TEXT("origin"), GitCore::ECallKind::UserNetwork, Server) && !Server.Find(Map));
+
+	// A refused unlock is reported separately. The commit and its push have already succeeded.
+	Panel.Model->Lock({Map});
+	TestTrue(TEXT("The map can be locked again"), Panel.WaitIdle() && Panel.Provider.Snapshot()->Locks.Find(Map));
+	GitTest::WriteFile(Team.Server->Root, TEXT("fail-unlock-path"), Map);
+	AddExpectedErrorPlain(TEXT("Some locks could not be released"), EAutomationExpectedErrorFlags::Contains, 1);
+	Stage(Panel, {Map}, TEXT("v6\n"));
+	bool bCommitted = false;
+	Panel.Model->Commit(TEXT("Map published"), true, true, [&bCommitted](bool bDone) { bCommitted = bDone; });
+	TestTrue(TEXT("The commit completed even though unlock failed"), Panel.WaitIdle() && bCommitted);
+	TestEqualSensitive(TEXT("The server has the commit"), PanelHead(Team.Origin, TEXT("main")), PanelHead(Team.Alice));
+	TestTrue(TEXT("The failure describes only the release"), Panel.Model->GetLastFailure().IsSet() &&
+		Panel.Model->GetLastFailure()->Message.ToString().Contains(TEXT("and pushed. Some locks could not be released")));
+	TestTrue(TEXT("The refused lock remains"), Repository.VerifyLocks(TEXT("origin"), GitCore::ECallKind::UserNetwork, Server) && Server.Find(Map));
 	return true;
 }
 
@@ -487,7 +582,7 @@ bool FGitPanelPublishTest::RunTest(const FString&)
 	{
 		GitWorkspaceDialogs::FScopedConfirmAnswer No(false);
 		bool bCommitted = true;
-		Panel.Model->Commit(TEXT("Not yet"), true, [&bCommitted](bool bDone) { bCommitted = bDone; });
+		Panel.Model->Commit(TEXT("Not yet"), true, true, [&bCommitted](bool bDone) { bCommitted = bDone; });
 		Panel.WaitIdle();
 		TestEqual(TEXT("Commit and push asks"), No.Questions.Num(), 1);
 		TestFalse(TEXT("No commits nothing"), bCommitted);
@@ -1271,7 +1366,7 @@ bool FGitPanelPushAfterPullTest::RunTest(const FString&)
 	Panel.Model->Stage({TEXT("Content/Hero.uasset")});
 	TestTrue(TEXT("The hero is staged"), Panel.WaitUntil([](const GitCore::FSessionSnapshot& Snapshot) { return Snapshot.Status.StagedCount() == 1; }));
 	bool bCommitted = false;
-	Panel.Model->Commit(TEXT("Hero v2"), false, [&bCommitted](bool bDone) { bCommitted = bDone; });
+	Panel.Model->Commit(TEXT("Hero v2"), false, true, [&bCommitted](bool bDone) { bCommitted = bDone; });
 	TestTrue(TEXT("Alice commits"), Panel.WaitIdle() && bCommitted);
 	auto Failure = [&Panel]() { return Panel.Model->GetLastFailure().IsSet() ? Panel.Model->GetLastFailure()->Message.ToString() : FString(); };
 
@@ -1279,6 +1374,7 @@ bool FGitPanelPushAfterPullTest::RunTest(const FString&)
 	Panel.Model->Push();
 	TestTrue(TEXT("The first push finishes"), Panel.WaitIdle());
 	TestTrue(TEXT("It says to pull first: ") + Failure(), Failure().Contains(TEXT("Pull, then push again"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("A rejected push keeps Alice's lock"), Panel.Provider.Snapshot()->Locks.Find(TEXT("Content/Hero.uasset")) != nullptr);
 
 	// 2. Pull, as the Git panel's Pull does.
 	const FSourceControlOperationRef Sync = ISourceControlOperation::Create<FSync>();
@@ -1291,6 +1387,8 @@ bool FGitPanelPushAfterPullTest::RunTest(const FString&)
 	TestTrue(TEXT("The second push finishes"), Panel.WaitIdle());
 	TestFalse(TEXT("The second push works: ") + Failure(), Panel.Model->GetLastFailure().IsSet());
 	TestEqualSensitive(TEXT("Alice's commit reached the server"), PanelHead(Team.Origin, TEXT("main")), PanelHead(Team.Alice));
+	TestTrue(TEXT("The retry releases Alice's lock and leaves Bob's alone"), !Panel.Provider.Snapshot()->Locks.Find(TEXT("Content/Hero.uasset"))
+		&& Panel.Provider.Snapshot()->Locks.Find(TEXT("Content/Map.umap")));
 	return true;
 }
 

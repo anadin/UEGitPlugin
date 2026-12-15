@@ -1,5 +1,6 @@
 // Copyright UEGitPlugin contributors. Distributed under the MIT license.
 #include "GitLockJournal.h"
+#include "GitParse.h"
 
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
@@ -59,12 +60,17 @@ namespace GitCore
 		Json->SetStringField(TEXT("endpoint"), Endpoint);
 		Json->SetStringField(TEXT("worktree"), WorktreeRoot);
 		Json->SetStringField(TEXT("acquired"), FDateTime::UtcNow().ToIso8601());
+		return Save(Endpoint, Lock.Id, Json, OutError);
+	}
+
+	bool FGitLockJournal::Save(const FString& Endpoint, const FString& LockId, const TSharedRef<FJsonObject>& Json, FString& OutError) const
+	{
 		FString Text;
 		FJsonSerializer::Serialize(Json, TJsonWriterFactory<>::Create(&Text));
 
 		const FString Folder = Directory(Endpoint);
-		const FString Final = Folder / (Lock.Id + TEXT(".json"));
-		const FString Temporary = Folder / (Lock.Id + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp"));
+		const FString Final = Folder / (LockId + TEXT(".json"));
+		const FString Temporary = Folder / (LockId + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp"));
 		IFileManager::Get().MakeDirectory(*Folder, true);
 		if (!FFileHelper::SaveStringToFile(Text, *Temporary, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
 			!IFileManager::Get().Move(*Final, *Temporary, true, true))
@@ -86,19 +92,61 @@ namespace GitCore
 
 	bool FGitLockJournal::IsOurs(const FString& Endpoint, const FString& LockId) const
 	{
+		return ReadOurs(Endpoint, LockId).IsValid();
+	}
+
+	TSharedPtr<FJsonObject> FGitLockJournal::ReadOurs(const FString& Endpoint, const FString& LockId) const
+	{
 		if (!IsSafeId(LockId))
 		{
-			return false;
+			return nullptr;
 		}
 		FString Text;
 		if (!FFileHelper::LoadFileToString(Text, *(Directory(Endpoint) / (LockId + TEXT(".json")))))
 		{
-			return false;
+			return nullptr;
 		}
 		TSharedPtr<FJsonObject> Json;
 		FString Worktree;
 		return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json.IsValid() &&
-			Json->TryGetStringField(TEXT("worktree"), Worktree) && Worktree == WorktreeRoot;
+			Json->TryGetStringField(TEXT("worktree"), Worktree) && Worktree == WorktreeRoot ? Json : nullptr;
+	}
+
+	bool FGitLockJournal::SetReleaseCommit(const FString& Endpoint, const FLockInfo& Lock, const FString& Commit, FString& OutError) const
+	{
+		const TSharedPtr<FJsonObject> Json = ReadOurs(Endpoint, Lock.Id);
+		FString Path;
+		if (!Json || !Json->TryGetStringField(TEXT("path"), Path) || !Path.Equals(Lock.Path, ESearchCase::CaseSensitive))
+		{
+			OutError = FString::Printf(TEXT("No local record of the lock on %s."), *Lock.Path);
+			return false;
+		}
+		if (Commit.IsEmpty())
+		{
+			if (!Json->HasField(TEXT("releaseCommit")))
+			{
+				return true;
+			}
+			Json->RemoveField(TEXT("releaseCommit"));
+		}
+		else
+		{
+			Json->SetStringField(TEXT("releaseCommit"), Commit);
+		}
+		return Save(Endpoint, Lock.Id, Json.ToSharedRef(), OutError);
+	}
+
+	FString FGitLockJournal::GetReleaseCommit(const FString& Endpoint, const FLockInfo& Lock) const
+	{
+		const TSharedPtr<FJsonObject> Json = ReadOurs(Endpoint, Lock.Id);
+		FString Path;
+		FString Commit;
+		if (Json && Json->TryGetStringField(TEXT("path"), Path) && Path.Equals(Lock.Path, ESearchCase::CaseSensitive) &&
+			Json->TryGetStringField(TEXT("releaseCommit"), Commit) && IsObjectId(Commit))
+		{
+			return Commit;
+		}
+		return FString();
 	}
 
 	void FGitLockJournal::Prune(const FString& Endpoint, const TSet<FString>& HeldLockIds) const

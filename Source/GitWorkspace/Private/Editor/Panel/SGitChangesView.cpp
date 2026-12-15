@@ -1756,7 +1756,7 @@ TSharedRef<SWidget> SGitChangesView::MakeCommitBar()
 			.AutoHeight()
 			.Padding(0.0f, 6.0f, 0.0f, 0.0f)
 			[
-				// The hint takes the width the button leaves, so it wraps to the panel. A wrap box would size it
+				// The hint takes the width the controls leave, so it wraps to the panel. A wrap box would size it
 				// by its own wrapped width, keeping a longer hint as narrow as the shorter one before it.
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot()
@@ -1785,6 +1785,25 @@ TSharedRef<SWidget> SGitChangesView::MakeCommitBar()
 						}
 						return CommitMessage.TrimStartAndEnd().IsEmpty() ? LOCTEXT("CommitNeedsMessage", "Describe the change to commit it.") : FText::GetEmpty();
 					})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(6.0f, 0.0f, 4.0f, 0.0f)
+				[
+					SAssignNew(ReleaseLocksCheckBox, SCheckBox)
+					.AddMetaData<FTagMetaData>(TEXT("GitPanel.Changes.ReleaseLocks"))
+					.ToolTipText(LOCTEXT("ReleaseLocksTooltip", "Release your locks on these files after a successful push, now or later. Files with local edits stay locked."))
+					.IsChecked(ECheckBoxState::Checked)
+					.IsEnabled_Lambda([this]()
+					{
+						const TSharedPtr<FGitWorkspaceModel> Model = WeakModel.Pin();
+						return Model.IsValid() && Model->IsLockingEnabled() && !Model->IsBusy();
+					})
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("ReleaseLocks", "Release Locks"))
+					]
 				]
 				// Pushing as well takes Option (Alt) held over the button, so it is never one stray click away.
 				+ SHorizontalBox::Slot()
@@ -1843,7 +1862,7 @@ void SGitChangesView::Commit(bool bPush)
 		return;
 	}
 	const FString Message = CommitMessage;
-	Model->Commit(Message.TrimStartAndEnd(), bPush, [WeakThis = TWeakPtr<SGitChangesView>(SharedThis(this)), Message](bool bCommitted)
+	Model->Commit(Message.TrimStartAndEnd(), bPush, ReleaseLocksCheckBox->IsChecked(), [WeakThis = TWeakPtr<SGitChangesView>(SharedThis(this)), Message](bool bCommitted)
 	{
 		const TSharedPtr<SGitChangesView> Self = WeakThis.Pin();
 		// A message typed while the commit ran is the next one, and stays.

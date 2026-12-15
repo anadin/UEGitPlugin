@@ -635,29 +635,42 @@ namespace GitCore
 		SaveMarkedForAdd(Marked);
 	}
 
-	bool FGitSession::FindLockedByOthers(const FString& Remote, TArray<FString>& OutPaths, FString* OutError) const
+	bool FGitSession::ReadPushLocks(const FString& Remote, TArray<FString>& OutBlocked, FString& OutError, TArray<FLockInfo>* OutToRelease) const
 	{
-		OutPaths.Reset();
-		TSet<FString> Pushed;
-		FString Error;
-		if (!Repository->ReadPushedPaths(Remote, TEXT("HEAD"), Pushed, Error))
+		OutBlocked.Reset();
+		if (OutToRelease)
 		{
-			if (OutError)
-			{
-				*OutError = Error;
-			}
+			OutToRelease->Reset();
+		}
+		TSet<FString> Pushed;
+		if (!Repository->ReadPushedPaths(Remote, TEXT("HEAD"), Pushed, OutError))
+		{
 			return false;
 		}
 		const FSessionSnapshotRef Current = GetSnapshot();
 		for (const FString& Path : Pushed)
 		{
 			const FLockInfo* Lock = Current->Locks.Find(Path);
-			if (Lock && !Lock->bOurs)
+			if (!Lock)
 			{
-				OutPaths.Add(Path);
+				continue;
+			}
+			if (!Lock->bOurs)
+			{
+				OutBlocked.Add(Path);
+			}
+			else if (OutToRelease && Current->Locks.Remote == Remote && Current->LocksTakenHere.Contains(Lock->Id))
+			{
+				const FString Commit = Journal->GetReleaseCommit(Current->Locks.Endpoint, *Lock);
+				// A pull may have rebased the commit. Match the actual file version, even if its commit id changed.
+				if (!Commit.IsEmpty() && (Commit == Current->Status.Head || Repository->Run(ECallKind::LocalScan,
+					{TEXT("diff"), TEXT("--quiet"), Commit, TEXT("HEAD"), TEXT("--"), Path}).Succeeded()))
+				{
+					OutToRelease->Add(*Lock);
+				}
 			}
 		}
-		OutPaths.Sort();
+		OutBlocked.Sort();
 		return true;
 	}
 

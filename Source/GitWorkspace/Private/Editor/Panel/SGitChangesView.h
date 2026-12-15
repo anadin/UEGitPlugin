@@ -10,6 +10,7 @@
 
 class FGitWorkspaceModel;
 class SButton;
+class SCheckBox;
 class SGitDiffView;
 class SHeaderRow;
 class SMultiLineEditableTextBox;
@@ -169,6 +170,7 @@ private:
 	TArray<FPane> Panes;
 	TSharedPtr<SSearchBox> SearchBox;
 	TSharedPtr<SMultiLineEditableTextBox> MessageBox;
+	TSharedPtr<SCheckBox> ReleaseLocksCheckBox;
 	TSharedPtr<SButton> CommitButton;
 	TSharedPtr<SGitDiffView> DiffView;
 	/** The file, side and repository state of the diff shown. */

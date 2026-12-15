@@ -112,10 +112,10 @@ namespace GitCore
 		void RecordLockReleased(const FString& Path);
 		void SetMarkedForAdd(const TArray<FString>& Paths, bool bMarked);
 		/**
-		 * Files a push of HEAD to Remote would change while someone else holds their lock (by the locks last read).
+		 * Collects locks blocking a push of HEAD, and optionally this worktree's locks marked for release by that push.
 		 * Teammates' work that a merge or rebase brought in is already on the server and never counts.
 		 */
-		bool FindLockedByOthers(const FString& Remote, TArray<FString>& OutPaths, FString* OutError = nullptr) const;
+		bool ReadPushLocks(const FString& Remote, TArray<FString>& OutBlocked, FString& OutError, TArray<FLockInfo>* OutToRelease = nullptr) const;
 
 		// Coalesced requests, safe to call from any thread.
 		void RequestStatusRefresh();

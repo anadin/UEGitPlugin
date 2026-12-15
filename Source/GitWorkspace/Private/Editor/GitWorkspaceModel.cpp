@@ -205,11 +205,32 @@ namespace
 		return Targets;
 	}
 
+	/** Save each file's latest choice with the lock, so Push still knows it after an editor restart. */
+	bool RememberLockChoices(const GitCore::FGitSession& Session, const GitCore::FSessionSnapshot& Seen, const FString& ReleaseCommit, FString& Error)
+	{
+		auto Remember = [&](const FString& Path)
+		{
+			const GitCore::FLockInfo* Lock = Seen.Locks.Find(Path);
+			return !Lock || !Lock->bOurs || Seen.IsOursElsewhere(*Lock) ||
+				Session.GetJournal().SetReleaseCommit(Seen.Locks.Endpoint, *Lock, ReleaseCommit, Error);
+		};
+		for (const GitCore::FStatusEntry& Entry : Seen.Status.Entries)
+		{
+			if (Entry.HasStaged() && (!Remember(Entry.Path) || (Entry.Index == TEXT('R') && !Remember(Entry.OriginalPath))))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/**
 	 * Lock check, LFS upload and push of every outgoing commit. Runs on the mutation lane.
+	 * Collect the relevant locks before the push updates the remote-tracking branch.
 	 * bAgreed: the user agreed to a push that creates a branch on the server or changes the branch this one follows.
 	 */
-	FGitActionResult PushNow(GitCore::FGitSession& Session, bool bLocking, bool bAgreed, const GitCore::FCancelTokenPtr& Cancel)
+	FGitActionResult PushNow(GitCore::FGitSession& Session, bool bLocking, bool bAgreed, const GitCore::FCancelTokenPtr& Cancel,
+		TArray<GitCore::FLockInfo>& OutToRelease)
 	{
 		const GitCore::FGitRepository& Repository = Session.GetRepository();
 		Session.RefreshStatus();
@@ -230,10 +251,10 @@ namespace
 		{
 			// Changing a file someone else has locked clashes with their work, and Git LFS refuses such pushes
 			// when lfs.locksverify is on: say so before trying.
-			Session.RefreshLocks(GitCore::ECallKind::UserNetwork);
+			const bool bVerified = Session.RefreshLocks(GitCore::ECallKind::UserNetwork);
 			TArray<FString> Blocked;
 			FString Error;
-			if (!Session.FindLockedByOthers(Target.Remote, Blocked, &Error))
+			if (!Session.ReadPushLocks(Target.Remote, Blocked, Error, bVerified ? &OutToRelease : nullptr))
 			{
 				return FGitActionResult::Failure(FText::FromString(Error));
 			}
@@ -247,6 +268,37 @@ namespace
 		Session.RefreshStatus();
 		Session.RefreshRemote();
 		return FGitActionResult::FromOp(Pushed);
+	}
+
+	/** A lock server error after a successful push must never be reported as a failed push. */
+	void ReleaseAfterPush(GitCore::FGitSession& Session, const TArray<GitCore::FLockInfo>& ToRelease, GitCore::FLockProgress& Progress, FGitActionResult& Result)
+	{
+		if (!Result.bOk || ToRelease.IsEmpty())
+		{
+			return;
+		}
+		GitWorkers::FLockReleaseResult Locks = GitWorkers::ReleaseLocksIfEligible(Session, ToRelease, Progress);
+		// The request belongs to this push. If a file stayed locked (e.g. new edits), don't carry
+		// the request over to a later, unrelated push. Released locks already lost their records.
+		const GitCore::FSessionSnapshotRef Current = Session.GetSnapshot();
+		for (const GitCore::FLockInfo& Lock : ToRelease)
+		{
+			FString Error;
+			if (Current->LocksTakenHere.Contains(Lock.Id) && !Session.GetJournal().SetReleaseCommit(Current->Locks.Endpoint, Lock, FString(), Error))
+			{
+				Locks.Errors.Add(FText::FromString(Error));
+			}
+		}
+		if (!Locks.Errors.IsEmpty())
+		{
+			Result.bOk = false;
+			Result.Message = FText::Format(LOCTEXT("PushedUnlockFailed", "{0} Some locks could not be released. See the Locks tab."), Result.Message);
+			Result.Details = FText::Join(FText::FromString(TEXT("\n")), Locks.Errors).ToString();
+		}
+		else if (!Locks.Released.IsEmpty())
+		{
+			Result.Message = FText::Format(LOCTEXT("PushedUnlocked", "{0} Released {1} {1}|plural(one=lock,other=locks)."), Result.Message, Locks.Released.Num());
+		}
 	}
 
 	/** Splits a remote branch's name, such as origin/main, into remote and branch. Remote names may hold slashes, so the longest match wins. */
@@ -619,10 +671,14 @@ void FGitWorkspaceModel::Push(bool bPublishing)
 	}
 	const bool bAgreed = bPublishing || bAsk;
 	const bool bLocking = IsLockingEnabled();
-	Run(LOCTEXT("Pushing", "Pushing…"), ELane::Mutation, [bLocking, bAgreed](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr& Cancel)
+	const GitCore::FLockProgressRef Progress = MakeShared<GitCore::FLockProgress, ESPMode::ThreadSafe>();
+	Run(LOCTEXT("Pushing", "Pushing…"), ELane::Mutation, [bLocking, bAgreed, Progress](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr& Cancel)
 	{
-		return PushNow(Session, bLocking, bAgreed, Cancel);
-	});
+		TArray<GitCore::FLockInfo> ToRelease;
+		FGitActionResult Result = PushNow(Session, bLocking, bAgreed, Cancel, ToRelease);
+		ReleaseAfterPush(Session, ToRelease, *Progress, Result);
+		return Result;
+	}, nullptr, false, Progress);
 }
 
 void FGitWorkspaceModel::Sync()
@@ -782,12 +838,10 @@ void FGitWorkspaceModel::Unstage(const TArray<FString>& Paths)
 	});
 }
 
-void FGitWorkspaceModel::Commit(const FString& Message, bool bPush, TFunction<void(bool bCommitted)> OnDone)
+void FGitWorkspaceModel::Commit(const FString& Message, bool bPush, bool bReleaseLocks, TFunction<void(bool bCommitted)> OnDone)
 {
 	// The commit must contain what the user reviewed; the repository refuses if HEAD or the index moved since.
 	const GitCore::FSessionSnapshotRef Seen = GetSnapshot();
-	const FString Head = Seen->Status.Head;
-	const FString StagedToken = Seen->Status.StagedToken;
 	const int32 Count = Seen->Status.StagedCount();
 	const bool bLocking = IsLockingEnabled();
 	// A push that would publish the branch asks before committing, so saying no leaves nothing half done.
@@ -802,10 +856,11 @@ void FGitWorkspaceModel::Commit(const FString& Message, bool bPush, TFunction<vo
 		return;
 	}
 	const FText Doing = bPush ? LOCTEXT("CommittingAndPushing", "Committing and pushing…") : LOCTEXT("Committing", "Committing…");
-	const bool bStarted = Run(Doing, ELane::Mutation, [Message, bPush, bAgreed, Head, StagedToken, Count, bLocking](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr& Cancel)
+	const GitCore::FLockProgressRef Progress = MakeShared<GitCore::FLockProgress, ESPMode::ThreadSafe>();
+	const bool bStarted = Run(Doing, ELane::Mutation, [Message, bPush, bAgreed, Seen, Count, bLocking, bReleaseLocks, Progress](GitCore::FGitSession& Session, const GitCore::FCancelTokenPtr& Cancel)
 	{
 		FString Commit;
-		const GitCore::FOpResult Committed = Session.GetRepository().CommitIndex(Message, Head, StagedToken, Commit);
+		const GitCore::FOpResult Committed = Session.GetRepository().CommitIndex(Message, Seen->Status.Head, Seen->Status.StagedToken, Commit);
 		Session.RefreshStatus();
 		if (!Committed.bOk)
 		{
@@ -814,11 +869,20 @@ void FGitWorkspaceModel::Commit(const FString& Message, bool bPush, TFunction<vo
 		const FText Id = FText::FromString(GitWorkspaceText::ShortId(Commit));
 		FGitActionResult Result = FGitActionResult::Success(FText::Format(LOCTEXT("Committed", "Committed {0} {0}|plural(one=file,other=files) as {1}."), Count, Id));
 		Result.Paths = {Commit};
+		FString Error;
+		if (bLocking && !RememberLockChoices(Session, *Seen, bReleaseLocks ? Commit : FString(), Error))
+		{
+			Result.bOk = false;
+			Result.Message = FText::Format(LOCTEXT("CommitLockChoiceFailed", "Committed {0} locally, but could not save the lock choice. Check your locks before pushing."), Id);
+			Result.Details = Error;
+			return Result;
+		}
 		if (!bPush)
 		{
 			return Result;
 		}
-		const FGitActionResult Pushed = PushNow(Session, bLocking, bAgreed, Cancel);
+		TArray<GitCore::FLockInfo> ToRelease;
+		const FGitActionResult Pushed = PushNow(Session, bLocking, bAgreed, Cancel, ToRelease);
 		if (!Pushed.bOk)
 		{
 			FGitActionResult Failed = FGitActionResult::Failure(FText::Format(LOCTEXT("CommittedNotPushed", "Committed {0} locally, but not pushed: {1}"), Id, Pushed.Message), Pushed.Details);
@@ -826,6 +890,7 @@ void FGitWorkspaceModel::Commit(const FString& Message, bool bPush, TFunction<vo
 			return Failed;
 		}
 		Result.Message = FText::Format(LOCTEXT("CommittedAndPushed", "Committed {0} {0}|plural(one=file,other=files) as {1} and pushed."), Count, Id);
+		ReleaseAfterPush(Session, ToRelease, *Progress, Result);
 		return Result;
 	},
 	[OnDone](const FGitActionResult& Result)
@@ -834,7 +899,7 @@ void FGitWorkspaceModel::Commit(const FString& Message, bool bPush, TFunction<vo
 		{
 			OnDone(!Result.Paths.IsEmpty());
 		}
-	});
+	}, false, Progress);
 	if (!bStarted && OnDone)
 	{
 		OnDone(false);

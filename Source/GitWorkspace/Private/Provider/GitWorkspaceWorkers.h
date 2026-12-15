@@ -21,6 +21,16 @@ namespace GitWorkers
 	 * directory, and prunes old folders. Returns the new folder, or empty when nothing was copied.
 	 */
 	FString BackUpFiles(const GitCore::FGitRepository& Repository, const TArray<FString>& Paths, const FGitCommandSettings& Settings);
+
+	struct FLockReleaseResult
+	{
+		TArray<FString> Released;
+		TArray<FText> Info;
+		TArray<FText> Errors;
+	};
+
+	/** On the mutation lane, release these worktree locks only if their files are clean and published. */
+	FLockReleaseResult ReleaseLocksIfEligible(GitCore::FGitSession& Session, const TArray<GitCore::FLockInfo>& Held, GitCore::FLockProgress& Progress);
 }
 
 class FGitWorkspaceConnectWorker final : public IGitWorkspaceWorker

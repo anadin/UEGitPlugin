@@ -72,6 +72,7 @@ Your edits, in two lists: **Changes**, not staged yet, and **Staged**, what the 
 
 - Select files and press Space to move them from one list to the other. To stage part of a text file, select lines in its diff and click **Stage lines**.
 - Write a message and click **Commit**, or press Ctrl+Enter. To push as well, hold Alt over the button so it says **Commit and push**, or press Ctrl+Shift+Enter.
+- **Release Locks** starts ticked. Your locks stay in place until **Commit and push** or a later **Push** succeeds. Untick it before committing to keep working on those files. The panel remembers your latest choice for each committed file, even if you close the editor. Files with local edits stay locked.
 - Ctrl+D compares a file with its last committed version; assets open in Unreal's own diff.
 - Right-click for Show in Content Browser, Show in Explorer (Finder on macOS), History, Lock, Unlock and more.
 

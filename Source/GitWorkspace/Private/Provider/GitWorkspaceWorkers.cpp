@@ -254,7 +254,6 @@ namespace
 	void ReleaseLocksIfEligible(FGitWorkspaceCommand& Command, const TArray<FString>& Paths, TArray<FString>& OutReleased)
 	{
 		FGitSession& Session = *Command.Session;
-		const FGitRepository& Repository = Session.GetRepository();
 		const FSessionSnapshotRef Snapshot = Session.GetSnapshot();
 		TArray<FLockInfo> Held;
 		for (const FString& Path : Paths)
@@ -264,21 +263,37 @@ namespace
 				Held.Add(*Snapshot->Locks.Find(Path));
 			}
 		}
-		Command.Progress->Start(Held.Num(), true);
+		GitWorkers::FLockReleaseResult Result = GitWorkers::ReleaseLocksIfEligible(Session, Held, *Command.Progress);
+		OutReleased = MoveTemp(Result.Released);
+		Command.InfoMessages.Append(MoveTemp(Result.Info));
+		Command.ErrorMessages.Append(MoveTemp(Result.Errors));
+	}
+}
+
+namespace GitWorkers
+{
+	FLockReleaseResult ReleaseLocksIfEligible(GitCore::FGitSession& Session, const TArray<GitCore::FLockInfo>& Held, GitCore::FLockProgress& Progress)
+	{
+		using namespace GitCore;
+		FLockReleaseResult Result;
+		const FGitRepository& Repository = Session.GetRepository();
+		const FSessionSnapshotRef Snapshot = Session.GetSnapshot();
+		Progress.Start(Held.Num(), true);
 		enum class EOutcome : uint8 { NotSent, Kept, Unpublished, Released, Failed };
 		TArray<EOutcome> Outcomes;
 		Outcomes.Init(EOutcome::NotSent, Held.Num());
 		TArray<FString> Errors;
 		Errors.SetNum(Held.Num());
 		const FString Remote = Session.ResolveLockRemote();
-		// No Cancel: by now the files are checked in or reverted, and their locks go with them.
-		RunLockRequests(Held.Num(), nullptr, [&Command, &Repository, &Snapshot, &Held, &Outcomes, &Errors, &Remote](int32 Index, bool bAlongsideOthers)
+		// The push or revert is complete. Only release the same lock that was selected.
+		RunLockRequests(Held.Num(), nullptr, [&Progress, &Repository, &Snapshot, &Held, &Outcomes, &Errors, &Remote](int32 Index, bool bAlongsideOthers)
 		{
 			const FString& Path = Held[Index].Path;
 			ELockReply Reply = ELockReply::Refused;
 			bool bUnpublished = false;
 			FString Error;
-			if (Snapshot->Status.Find(Path))
+			const FLockInfo* Lock = Snapshot->Locks.Find(Path);
+			if (!Snapshot->bStatusValid || Snapshot->Status.Find(Path) || !Lock || Lock->Id != Held[Index].Id || !IsLockedHere(*Snapshot, Path))
 			{
 				Outcomes[Index] = EOutcome::Kept;
 			}
@@ -295,7 +310,7 @@ namespace
 			}
 			if (Reply != ELockReply::Unreached)
 			{
-				++Command.Progress->Done;
+				++Progress.Done;
 			}
 			return Reply;
 		});
@@ -309,15 +324,15 @@ namespace
 				++NotSent;
 				break;
 			case EOutcome::Unpublished:
-				Command.AddInfo(FText::Format(LOCTEXT("StaysLocked", "{0} stays locked until its commits are pushed."),
+				Result.Info.Add(FText::Format(LOCTEXT("StaysLocked", "{0} stays locked until its commits are pushed."),
 					FText::FromString(FPaths::GetCleanFilename(Path))));
 				break;
 			case EOutcome::Failed:
-				Command.AddError(Errors[Index]);
+				Result.Errors.Add(FText::FromString(Errors[Index]));
 				break;
 			case EOutcome::Released:
 				Session.RecordLockReleased(Path);
-				OutReleased.Add(Path);
+				Result.Released.Add(Path);
 				break;
 			default:
 				break;
@@ -325,11 +340,15 @@ namespace
 		}
 		if (NotSent > 0)
 		{
-			Command.AddError(FText::Format(LOCTEXT("LocksNotReleased",
+			Result.Errors.Add(FText::Format(LOCTEXT("LocksNotReleased",
 				"The lock server could not be reached, so {0} more {0}|plural(one=lock was,other=locks were) not released. Release them from the Git panel later."), NotSent));
 		}
+		return Result;
 	}
+}
 
+namespace
+{
 	bool NeedsEditorRestart(const FString& Path)
 	{
 		return Path.StartsWith(TEXT("Source/")) || Path.StartsWith(TEXT("Config/")) || Path.StartsWith(TEXT("Plugins/")) ||
@@ -691,7 +710,7 @@ bool FGitWorkspaceCheckInWorker::Execute(FGitWorkspaceCommand& Command)
 				Session.RefreshLocks(ECallKind::UserNetwork);
 				TArray<FString> Blocked;
 				FString Error;
-				if (!Session.FindLockedByOthers(Target.Remote, Blocked, &Error))
+				if (!Session.ReadPushLocks(Target.Remote, Blocked, Error))
 				{
 					Command.AddError(Commit.IsEmpty() ? FText::FromString(Error)
 						: FText::Format(LOCTEXT("CommittedNotChecked", "Committed locally ({0}), but not pushed: {1}"), FText::FromString(ShortId(Commit)), FText::FromString(Error)));

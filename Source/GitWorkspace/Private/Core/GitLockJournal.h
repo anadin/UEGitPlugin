@@ -3,6 +3,8 @@
 
 #include "GitTypes.h"
 
+class FJsonObject;
+
 namespace GitCore
 {
 	/**
@@ -22,11 +24,16 @@ namespace GitCore
 		void Remove(const FString& Endpoint, const FString& LockId) const;
 		/** True when this worktree recorded taking the lock. */
 		bool IsOurs(const FString& Endpoint, const FString& LockId) const;
+		/** Remember the version to release after a successful push, or clear it when the author keeps the lock. */
+		bool SetReleaseCommit(const FString& Endpoint, const FLockInfo& Lock, const FString& Commit, FString& OutError) const;
+		FString GetReleaseCommit(const FString& Endpoint, const FLockInfo& Lock) const;
 		/** Drops records whose locks are no longer held by the current user on the server. */
 		void Prune(const FString& Endpoint, const TSet<FString>& HeldLockIds) const;
 
 	private:
 		FString Directory(const FString& Endpoint) const;
+		TSharedPtr<FJsonObject> ReadOurs(const FString& Endpoint, const FString& LockId) const;
+		bool Save(const FString& Endpoint, const FString& LockId, const TSharedRef<FJsonObject>& Json, FString& OutError) const;
 		FString CommonDir;
 		FString WorktreeRoot;
 	};

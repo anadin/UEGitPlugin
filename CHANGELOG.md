@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Release Locks** beside **Commit** starts ticked. After a successful push, the Git panel releases this worktree’s locks on the committed files that have no further changes. Untick it to keep those locks.
 - The Git panel shows coloured initials beside commit authors and lock owners. Enable **Show Gravatar photos in History** in Editor Preferences to look up author photos by email hash. This is off by default.
 - Updated diff highlighting for Unreal Engine 5.9 while keeping support for 5.8. Both versions were tested on macOS (Apple Silicon).
 - `Scripts/package.py` builds and checks a plugin package on Windows, macOS or Linux, replacing the macOS-only packaging scripts.
