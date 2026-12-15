@@ -11,11 +11,11 @@ Artists never need to leave those flows. For everything else there is the **Git 
 
 New to Git Workspace? The [manual](Docs/Manual.md) walks through everyday use.
 
-> **Status: 4.0.0-alpha.** Built and tested on Unreal Engine 5.8 on macOS (Apple Silicon). Windows and Linux share the same code but have not been tested yet: a first Windows build stopped on two compile errors, both fixed since, and nothing has been linked or run there.
+> **Status: 4.0.0-alpha.** Built and tested on Unreal Engine 5.8 and 5.9 on macOS (Apple Silicon). Windows and Linux share the same code but have not been tested yet: a first Windows build stopped on two compile errors, both fixed since, and nothing has been linked or run there.
 
 ## Requirements
 
-- Unreal Engine 5.8.
+- Unreal Engine 5.8 or 5.9.
 - [Git](https://git-scm.com/) 2.38 or newer. Git Workspace checks the version when it connects.
 - [Git LFS](https://git-lfs.com/) 3.x installed and set up once with `git lfs install`. Git Workspace uses the Git LFS that comes with your Git installation; it does not ship its own.
 - For locking: a Git LFS server with the [locking API](https://github.com/git-lfs/git-lfs/blob/main/docs/api/locking.md), such as GitHub, GitLab, Gitea or Bitbucket.

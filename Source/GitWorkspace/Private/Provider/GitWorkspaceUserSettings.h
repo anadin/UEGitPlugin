@@ -58,6 +58,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Git Panel")
 	bool bShowFolders = true;
 
+	/** Request photos for visible commit authors from gravatar.com. Sends a SHA-256 hash of each author's email address. */
+	UPROPERTY(config, EditAnywhere, Category = "Git Panel", meta = (DisplayName = "Show Gravatar photos in History"))
+	bool bShowGravatarPhotos = false;
+
 	/** Diffs wrap long lines instead of scrolling sideways. */
 	UPROPERTY(config, EditAnywhere, Category = "Git Panel")
 	bool bWrapDiffLines = false;

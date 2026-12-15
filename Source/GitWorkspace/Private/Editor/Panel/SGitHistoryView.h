@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Core/GitTypes.h"
+#include "GitAvatar.h"
 #include "GitFileTree.h"
 #include "GitHistoryGraph.h"
 #include "Widgets/SCompoundWidget.h"
@@ -10,9 +11,15 @@
 #include "Widgets/Views/STreeView.h"
 
 class FGitWorkspaceModel;
+class SBox;
 class SGitDiffView;
 class SSearchBox;
 class SSplitter;
+
+namespace GitCore
+{
+	struct FSessionSnapshot;
+}
 
 /** A file a commit changed, or a folder of them. */
 struct FGitHistoryFileItem
@@ -74,6 +81,8 @@ private:
 	/** Lays out the selected commit's files that match the file filter. */
 	void RebuildFiles();
 	void OnCommitSelected(FCommitPtr Commit, ESelectInfo::Type SelectInfo);
+	TSharedPtr<GitAvatar::FPhoto> AuthorPhoto(const GitCore::FHistoryCommit& Commit);
+	void UpdateByline();
 	void OnCommitDoubleClick(FCommitPtr Commit);
 	TSharedRef<ITableRow> OnGenerateFileRow(FFileItemPtr Item, const TSharedRef<STableViewBase>& Owner);
 	void OnGetFileChildren(FFileItemPtr Item, TArray<FFileItemPtr>& OutChildren) const;
@@ -118,6 +127,8 @@ private:
 	/** Set while the file list is rebuilt, which clears and restores the selection. */
 	bool bRebuildingFiles = false;
 	TSharedPtr<SSplitter> Splitter;
+	TSharedPtr<SBox> Byline;
+	TUniquePtr<GitAvatar::FCache> Photos;
 	FCommitPtr Selected;
 	GitCore::FCommitDetails Details;
 	FGitFileDisplays Displays;

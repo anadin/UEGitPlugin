@@ -9,7 +9,7 @@
 
 namespace GitCore
 {
-	const TCHAR* const LogFormat = TEXT("--format=%H%x00%P%x00%an%x00%aI%x00%B");
+	const TCHAR* const LogFormat = TEXT("--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%B");
 	const TCHAR* const FileLogFormat = TEXT("--format=%x01%H%x00%an%x00%aI%x00%s");
 
 	bool SplitNulRecords(const TArray<uint8>& Bytes, TArray<FString>& OutRecords)
@@ -421,22 +421,24 @@ namespace GitCore
 	{
 		OutCommits.Reset();
 		TArray<FString> Fields;
-		if (!SplitNulRecords(Bytes, Fields) || Fields.Num() % 5 != 0)
+		constexpr int32 FieldsPerCommit = 6;
+		if (!SplitNulRecords(Bytes, Fields) || Fields.Num() % FieldsPerCommit != 0)
 		{
 			OutError = TEXT("Commit history output was incomplete.");
 			return false;
 		}
 		TSet<FString> Seen;
-		for (int32 Index = 0; Index < Fields.Num(); Index += 5)
+		for (int32 Index = 0; Index < Fields.Num(); Index += FieldsPerCommit)
 		{
 			FHistoryCommit Commit;
 			Commit.Oid = Fields[Index];
 			Commit.Author = Fields[Index + 2];
-			Commit.Date = Fields[Index + 3];
+			Commit.AuthorEmail = Fields[Index + 3];
+			Commit.Date = Fields[Index + 4];
 			// The summary is the message's first line. Git's own (%s) would join the whole first paragraph,
 			// which runs into the description of a message written without a blank line after its first line.
 			TArray<FString> Lines;
-			Fields[Index + 4].ParseIntoArrayLines(Lines);
+			Fields[Index + 5].ParseIntoArrayLines(Lines);
 			const FString* Summary = Lines.FindByPredicate([](const FString& Line) { return !Line.TrimStartAndEnd().IsEmpty(); });
 			Commit.Subject = Summary ? Summary->TrimEnd() : FString();
 			if (!Fields[Index + 1].IsEmpty())

@@ -62,6 +62,10 @@ Each asks first, and keeps a copy of what it throws away in `Saved/GitSourceCont
 
 Open it with the branch button in the status bar, or **Window > Git**. Its toolbar has the branch menu, how far you are ahead of or behind the server, and **Fetch** (check the server without changing anything), **Pull** and **Push**. The **⋮** menu has Check in, Refresh, Check locks, the settings and the log.
 
+Coloured initials identify commit authors and lock owners. They work offline. Lock owners always have initials because Git LFS supplies only their names.
+
+To see authors' photos, turn on **Show Gravatar photos in History** under **Editor Preferences > Revision Control > Git Workspace > Git Panel**. This sends [a SHA-256 hash of each visible author's commit email](https://docs.gravatar.com/rest/hash/) to Gravatar. The panel keeps the initial when a photo is unavailable. [GitLab also supports Gravatar](https://docs.gitlab.com/api/avatar/), but a photo uploaded only to GitLab won't appear in the panel.
+
 ### Changes
 
 Your edits, in two lists: **Changes**, not staged yet, and **Staged**, what the next commit contains. Files stored through Git LFS carry a small **LFS** tag after their name.

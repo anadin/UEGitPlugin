@@ -3,6 +3,7 @@
 
 #include "Editor/GitWorkspaceModel.h"
 #include "Editor/GitWorkspaceText.h"
+#include "GitAvatar.h"
 #include "SGitDialogs.h"
 
 #include "Framework/Application/SlateApplication.h"
@@ -81,11 +82,10 @@ namespace
 			}
 			if (Column == OwnerColumn)
 			{
-				return SNew(STextBlock)
+				return GitAvatar::WithLabel(Lock.Owner, SNew(STextBlock)
 					.Text(Pinned->GetOwnerText(Lock))
-					.ToolTipText(bElsewhere ? GitWorkspaceText::ClaimLockTooltip() : FText::GetEmpty())
 					.HighlightText(Highlight)
-					.OverflowPolicy(ETextOverflowPolicy::Ellipsis);
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis), bElsewhere ? GitWorkspaceText::ClaimLockTooltip() : FText::FromString(Lock.Owner));
 			}
 			return SNew(STextBlock)
 				.Text(Lock.LockedAt.GetTicks() > 0 ? GitWorkspaceText::Age(Lock.LockedAt) : FText::GetEmpty())

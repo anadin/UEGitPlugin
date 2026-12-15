@@ -2,6 +2,7 @@
 #include "SGitChangesView.h"
 
 #include "Editor/GitWorkspaceModel.h"
+#include "GitAvatar.h"
 #include "Provider/GitWorkspaceUserSettings.h"
 #include "SGitDialogs.h"
 #include "SGitDiffView.h"
@@ -269,9 +270,16 @@ namespace
 			}
 			if (Column == LockColumn)
 			{
-				const FText Lock = Pinned->GetLockText(Entry.Path);
+				FString LockOwner;
+				const FText Lock = Pinned->GetLockText(Entry.Path, &LockOwner);
+				if (Lock.IsEmpty())
+				{
+					return SNullWidget::NullWidget;
+				}
+				const FText Tooltip = Pinned->IsLockedElsewhere(Entry.Path) ? GitWorkspaceText::ClaimLockTooltip()
+					: FText::Format(LOCTEXT("LockBadgeTooltip", "Locked by {0}"), Lock);
 				return SNew(SHorizontalBox)
-					.ToolTipText(Pinned->IsLockedElsewhere(Entry.Path) ? GitWorkspaceText::ClaimLockTooltip() : FText::GetEmpty())
+					.ToolTipText(Tooltip)
 					+ SHorizontalBox::Slot()
 					.AutoWidth()
 					.VAlign(VAlign_Center)
@@ -281,15 +289,14 @@ namespace
 						.Image(FAppStyle::GetBrush("Icons.Lock"))
 						.DesiredSizeOverride(FVector2D(12.0f, 12.0f))
 						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-						.Visibility(Lock.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible)
 					]
 					+ SHorizontalBox::Slot()
 					.FillWidth(1.0f)
 					.VAlign(VAlign_Center)
 					[
-						SNew(STextBlock)
-						.Text(Lock)
-						.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+						GitAvatar::WithLabel(LockOwner, SNew(STextBlock)
+							.Text(Lock)
+							.OverflowPolicy(ETextOverflowPolicy::Ellipsis), Tooltip)
 					];
 			}
 			return MakeStageButton();
@@ -659,7 +666,7 @@ bool SGitChangesView::IsLfsFile(const FString& Path) const
 	return Model.IsValid() && Model->IsLfs(Path);
 }
 
-FText SGitChangesView::GetLockText(const FString& Path) const
+FText SGitChangesView::GetLockText(const FString& Path, FString* OutOwner) const
 {
 	const TSharedPtr<FGitWorkspaceModel> Model = WeakModel.Pin();
 	if (!Model.IsValid())
@@ -671,6 +678,10 @@ FText SGitChangesView::GetLockText(const FString& Path) const
 	if (!Lock)
 	{
 		return FText::GetEmpty();
+	}
+	if (OutOwner)
+	{
+		*OutOwner = Lock->Owner;
 	}
 	if (Lock->bOurs)
 	{

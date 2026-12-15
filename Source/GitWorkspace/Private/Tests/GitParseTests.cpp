@@ -129,7 +129,7 @@ bool FGitParseHistoryTest::RunTest(const FString&)
 {
 	const FString Hash = FString::ChrN(40, TEXT('a'));
 	const FString Parent = FString::ChrN(40, TEXT('b'));
-	TArray<uint8> Bytes = NulRecords({Hash, Parent, TEXT("Artist 水"), TEXT("2026-10-06T10:00:00+10:00"), TEXT("quoted \"message\"")});
+	TArray<uint8> Bytes = NulRecords({Hash, Parent, TEXT("Artist 水"), TEXT("Artist@example.invalid"), TEXT("2026-10-06T10:00:00+10:00"), TEXT("quoted \"message\"")});
 	TArray<GitCore::FHistoryCommit> Commits;
 	FString Error;
 	if (!TestTrue(TEXT("Complete metadata parses"), GitCore::ParseLog(Bytes, Commits, Error)))
@@ -137,12 +137,13 @@ bool FGitParseHistoryTest::RunTest(const FString&)
 		return false;
 	}
 	TestTrue(TEXT("Fields are literal"), Commits[0].Author.Equals(TEXT("Artist 水"), ESearchCase::CaseSensitive) && Commits[0].Parents.Num() == 1);
+	TestEqualSensitive(TEXT("The email is separate from the author name"), Commits[0].AuthorEmail, FString(TEXT("Artist@example.invalid")));
 	Bytes.Pop();
 	TestFalse(TEXT("Truncated history is rejected"), GitCore::ParseLog(Bytes, Commits, Error));
 	TestTrue(TEXT("No partial history leaks"), Commits.IsEmpty());
-	TestFalse(TEXT("Invalid commit ids are rejected"), GitCore::ParseLog(NulRecords({TEXT("HEAD"), TEXT(""), TEXT("A"), TEXT("2026-10-06T00:00:00Z"), TEXT("s")}), Commits, Error));
-	TestFalse(TEXT("Invalid dates are rejected"), GitCore::ParseLog(NulRecords({Hash, TEXT(""), TEXT("A"), TEXT("unknown"), TEXT("s")}), Commits, Error));
-	TestTrue(TEXT("A message of several lines parses"), GitCore::ParseLog(NulRecords({Hash, TEXT(""), TEXT("A"), TEXT("2026-10-06T00:00:00Z"), TEXT("Fix the hero\nAlso the lights\n")}), Commits, Error));
+	TestFalse(TEXT("Invalid commit ids are rejected"), GitCore::ParseLog(NulRecords({TEXT("HEAD"), TEXT(""), TEXT("A"), TEXT(""), TEXT("2026-10-06T00:00:00Z"), TEXT("s")}), Commits, Error));
+	TestFalse(TEXT("Invalid dates are rejected"), GitCore::ParseLog(NulRecords({Hash, TEXT(""), TEXT("A"), TEXT(""), TEXT("unknown"), TEXT("s")}), Commits, Error));
+	TestTrue(TEXT("A message of several lines parses without an email"), GitCore::ParseLog(NulRecords({Hash, TEXT(""), TEXT("A"), TEXT(""), TEXT("2026-10-06T00:00:00Z"), TEXT("Fix the hero\nAlso the lights\n")}), Commits, Error));
 	TestEqualSensitive(TEXT("The subject is the first line"), Commits.IsEmpty() ? FString() : Commits[0].Subject, FString(TEXT("Fix the hero")));
 
 	// File history: 0x01 starts each commit; renames carry two paths.

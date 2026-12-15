@@ -1,6 +1,6 @@
 # Building a plugin package
 
-`Scripts/package.py` builds an editor package of the plugin for the platform it runs on, using Unreal's `BuildPlugin`, then checks the result. Run it once on each platform you ship (Windows, macOS, Linux), with Unreal Engine 5.8 installed and any Python 3 (the engine's own works too):
+`Scripts/package.py` builds an editor package of the plugin for the platform it runs on, using Unreal's `BuildPlugin`, then checks the result. Build a separate package for each engine version and platform you ship. The script defaults to Unreal Engine 5.8. For 5.9, set `UE_ENGINE_ROOT` to the 5.9 installation folder containing `Engine/`. Use Python 3 (the engine's own works too).
 
 ```sh
 python3 Scripts/package.py /absolute/new-output-folder

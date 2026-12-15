@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Git panel shows coloured initials beside commit authors and lock owners. Enable **Show Gravatar photos in History** in Editor Preferences to look up author photos by email hash. This is off by default.
+- Updated diff highlighting for Unreal Engine 5.9 while keeping support for 5.8. Both versions were tested on macOS (Apple Silicon).
 - `Scripts/package.py` builds and checks a plugin package on Windows, macOS or Linux, replacing the macOS-only packaging scripts.
 - The tests' loopback Git LFS server runs on the engine's own Python first, so a Windows machine needs no separate Python install.
 - Windows: fixes for compile errors found by review against the engine's Windows headers and Visual Studio's stricter name-hiding rules, and by the first Windows build; two tests rewritten to work there.

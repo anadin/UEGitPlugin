@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Core/GitPatch.h"
 #include "Editor/GitWorkspaceText.h"
 #include "GitFileTree.h"
 #include "Widgets/SCompoundWidget.h"
@@ -68,8 +69,8 @@ public:
 	void FocusSearch();
 	/** Name, folder and icon of a file, cached until the repository changes. */
 	const FGitFileDisplay& GetDisplay(const FString& Path);
-	/** "You", "Alice · 12 min ago" or empty. */
-	FText GetLockText(const FString& Path) const;
+	/** "You", "Alice · 12 min ago" or empty. The avatar uses the server's name even for "You". */
+	FText GetLockText(const FString& Path, FString* OutOwner = nullptr) const;
 	/** The file is stored through Git LFS. */
 	bool IsLfsFile(const FString& Path) const;
 	/** The file is locked by you, but the lock was taken in another clone, worktree or computer. */

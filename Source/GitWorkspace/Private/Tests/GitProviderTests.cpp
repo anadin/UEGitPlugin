@@ -644,13 +644,17 @@ bool FGitProviderPullMergeTest::RunTest(const FString&)
 		GitTest::Git(Alice, {TEXT("push"), TEXT("-q"), TEXT("origin"), Branch});
 		GitTest::Git(Alice, {TEXT("switch"), TEXT("-q"), TEXT("main")});
 	};
+	// Make Bob's commit before the provider's first status refresh can take the index lock.
+	GitTest::WriteFile(Bob, TEXT("Source/Game.cpp"), TEXT("v2 from bob\n"));
+	if (!TestTrue(TEXT("Bob's local commit succeeds"), GitTest::Git(Bob, {TEXT("commit"), TEXT("-q"), TEXT("-am"), TEXT("Bob's code")}).Succeeded()))
+	{
+		return false;
+	}
 	GitTest::FScopedNoBackgroundFetch NoFetch;
 	GitTest::FTestProvider Provider(Bob);
 	const FString Everything = Bob / TEXT("Source");
 
 	// Merge instead of rebase: Bob's commit and Alice's are joined by a merge commit.
-	GitTest::WriteFile(Bob, TEXT("Source/Game.cpp"), TEXT("v2 from bob\n"));
-	GitTest::Git(Bob, {TEXT("commit"), TEXT("-q"), TEXT("-am"), TEXT("Bob's code")});
 	AlicePushesTo(TEXT("main"), TEXT("Content/Hero.uasset"), TEXT("hero v2\n"));
 	GitCore::FPullOptions Merge;
 	Merge.bRebase = false;

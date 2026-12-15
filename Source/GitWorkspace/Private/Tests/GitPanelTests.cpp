@@ -3,6 +3,7 @@
 
 #include "GitTestFixtures.h"
 #include "Editor/GitWorkspaceModel.h"
+#include "Editor/Panel/GitAvatar.h"
 #include "Editor/Panel/GitFileTree.h"
 #include "Editor/Panel/GitHistoryGraph.h"
 #include "Editor/Panel/SGitDialogs.h"
@@ -19,6 +20,8 @@
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/PlatformApplicationMisc.h"
 #include "HAL/PlatformFileManager.h"
+#include "HttpManager.h"
+#include "HttpModule.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "SourceControlOperations.h"
@@ -785,6 +788,10 @@ bool FGitPanelLocksAndDiscardTest::RunTest(const FString&)
 	Panel.Model->CheckLocks();
 	TestTrue(TEXT("Checking locks finishes"), Panel.WaitIdle());
 	TestTrue(TEXT("The lock shows as yours from elsewhere"), IsElsewhere());
+	const TSharedRef<SGitChangesView> Changes = SNew(SGitChangesView, Panel.Model);
+	FString LockOwner;
+	TestEqualSensitive(TEXT("A personal lock keeps the claim hint"), Changes->GetLockText(TEXT("Content/Hero.uasset"), &LockOwner).ToString(), FString(TEXT("You, elsewhere")));
+	TestEqualSensitive(TEXT("The avatar still uses the owner's name"), LockOwner, FString(TEXT("UEGit lock fixture")));
 	FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*HeroFile, true);
 	Panel.Model->ClaimLocks({TEXT("Content/Hero.uasset"), TEXT("readme.txt")});
 	TestTrue(TEXT("Claiming finishes"), Panel.WaitIdle());
@@ -1510,6 +1517,65 @@ bool FGitPanelLeanBranchingTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelAvatarsTest, "GitWorkspace.Panel.Avatars", PanelTestFlags)
+bool FGitPanelAvatarsTest::RunTest(const FString&)
+{
+	// Gravatar's example address. No request leaves the test machine.
+	TestEqualSensitive(TEXT("Only the SHA-256 digest of the trimmed, lowercase email goes in the URL"),
+		GitAvatar::GravatarUrl(TEXT(" MyEmailAddress@example.com ")),
+		FString(TEXT("https://gravatar.com/avatar/84059b07d4be67b806386c0aad8070a23f18836bbaae342275dc0a83414c32ee?s=64&d=404&r=g")));
+	TestTrue(TEXT("No lookup for a missing email or a test identity"), GitAvatar::GravatarUrl(TEXT(" ")).IsEmpty()
+		&& GitAvatar::GravatarUrl(TEXT("test@example.invalid")).IsEmpty());
+
+	auto Cell = [](const TSharedPtr<GitAvatar::FPhoto>& Photo)
+	{
+		const FText Name = FText::FromString(TEXT("Alice"));
+		return GitAvatar::WithLabel(Name.ToString(), SNew(STextBlock).Text(Name), Name, Photo);
+	};
+	auto AvatarType = [](const TSharedRef<SWidget>& Widget)
+	{
+		const TSharedPtr<SWidget> Avatar = FindTagged(Widget, TEXT("GitPanel.Avatar"));
+		return Avatar && Avatar->GetChildren()->Num() ? Avatar->GetChildren()->GetChildAt(0)->GetType() : NAME_None;
+	};
+	TestEqual(TEXT("Without photos, show the editor's coloured initial"), AvatarType(Cell(nullptr)), FName(TEXT("SAvatar")));
+	if (!FApp::CanEverRender())
+	{
+		AddInfo(TEXT("Loading a Slate texture needs a rendering editor."));
+		return true;
+	}
+
+	// Serve a tiny image from the existing fixture's loopback object store.
+	GitTest::FFixture Fixture;
+	GitTest::FLockServer Server(*this, Fixture.Root);
+	const FString Oid = FString::ChrN(64, TEXT('a'));
+	const FString Url = Server.BaseUrl + TEXT("/objects/") + Oid;
+	TArray64<uint8> Image;
+	const FColor Pixel = FColor::Blue;
+	if (!Server.IsRunning() || !TestTrue(TEXT("Local photo is ready"), FImageUtils::CompressImage(Image, TEXT("png"), FImageView(&Pixel, 1, 1))
+		&& FFileHelper::SaveArrayToFile(Image, *(Fixture.Root / TEXT("objects") / Oid))))
+	{
+		return false;
+	}
+	GitAvatar::FCache Cache;
+	const TSharedPtr<GitAvatar::FPhoto> Photo = Cache.FindOrRequest(Url);
+	const TSharedRef<SWidget> Row = Cell(Photo);
+	const TSharedRef<SWidget> Byline = Cell(Cache.FindOrRequest(Url));
+	const FString MissingUrl = Server.BaseUrl + TEXT("/objects/") + FString::ChrN(64, TEXT('b'));
+	const TSharedPtr<GitAvatar::FPhoto> Missing = Cache.FindOrRequest(MissingUrl);
+	const TSharedRef<SWidget> Fallback = Cell(Missing);
+	TestTrue(TEXT("Visible rows share an in-flight request"), Cache.IsLoading(Url) && Photo == Cache.FindOrRequest(Url));
+	TestEqual(TEXT("The initial is visible during download"), AvatarType(Row), FName(TEXT("SAvatar")));
+	TestTrue(TEXT("Both local requests complete"), GitTest::WaitFor([&]()
+	{
+		FHttpModule::Get().GetHttpManager().Tick(0.01f);
+		return !Cache.IsLoading(Url) && !Cache.IsLoading(MissingUrl);
+	}, 10.0));
+	TestTrue(TEXT("The same photo reaches the row and byline"), AvatarType(Row) == TEXT("SImage") && AvatarType(Byline) == TEXT("SImage"));
+	TestEqual(TEXT("Later rows get the cached photo immediately"), AvatarType(Cell(Cache.FindOrRequest(Url))), FName(TEXT("SImage")));
+	TestTrue(TEXT("A 404 keeps the initial and the miss is cached"), AvatarType(Fallback) == TEXT("SAvatar") && Missing == Cache.FindOrRequest(MissingUrl));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGitPanelHistoryLabelsTest, "GitWorkspace.Panel.HistoryLabels", PanelTestFlags)
 bool FGitPanelHistoryLabelsTest::RunTest(const FString&)
 {
@@ -1579,6 +1645,11 @@ bool FGitPanelHistoryLabelsTest::RunTest(const FString&)
 	TestTrue(TEXT("The teammate's is not in your branch yet"), Theirs->bIncoming && !Theirs->bUnpushed);
 	const TArray<FString> MineRow = Row(Mine);
 	const TArray<FString> TheirsRow = Row(Theirs);
+	TestEqualSensitive(TEXT("History reads the author's email"), Theirs->AuthorEmail, FString(TEXT("test@example.invalid")));
+	TestTrue(TEXT("The author name stays beside its avatar"), GitTest::HasExactly(TheirsRow, TEXT("Bob"))
+		&& FindTagged(History->OnGenerateCommitRow(Theirs, List.ToSharedRef())->AsWidget(), TEXT("GitPanel.Avatar")).IsValid());
+	List->SetSelection(Theirs, ESelectInfo::OnMouseClick);
+	TestTrue(TEXT("The selected commit's byline has an avatar"), FindTagged(History, TEXT("GitPanel.Avatar")).IsValid());
 	Base = Row(FindListed(*List, TEXT("base")));
 	TestTrue(TEXT("The branch label is on your commit: ") + GitTest::Joined(MineRow), GitTest::HasExactly(MineRow, TEXT("main")) && !GitTest::HasExactly(MineRow, TEXT("origin/main")));
 	TestTrue(TEXT("The upstream label is on the teammate's: ") + GitTest::Joined(TheirsRow), GitTest::HasExactly(TheirsRow, TEXT("origin/main")) && !GitTest::HasExactly(TheirsRow, TEXT("main")));
@@ -1595,6 +1666,10 @@ bool FGitPanelHistoryLabelsTest::RunTest(const FString&)
 	TArray<FString> ChangesRow = Row(Changes);
 	TestTrue(TEXT("The row is titled: ") + GitTest::Joined(ChangesRow), GitTest::HasExactly(ChangesRow, TEXT("Uncommitted changes")));
 	TestTrue(TEXT("It counts the changes not staged"), GitTest::HasExactly(ChangesRow, TEXT("1 file not staged")));
+	if (Changes)
+	{
+		TestFalse(TEXT("There is no author on uncommitted changes"), FindTagged(History->OnGenerateCommitRow(Changes, List.ToSharedRef())->AsWidget(), TEXT("GitPanel.Avatar")).IsValid());
+	}
 	// The list makes HEAD's row right after theirs. On Windows it came out as a second "Uncommitted changes" row, with
 	// no labels, author or date: commit rows read an argument they were made without (dev check now finds those).
 	const TArray<FString> HeadRow = Row(FindListed(*List, TEXT("mine")));
@@ -1617,6 +1692,7 @@ bool FGitPanelHistoryLabelsTest::RunTest(const FString&)
 
 	// Opening the row shows the changes in the Changes tab; it has no id to copy.
 	List->SetSelection(Changes, ESelectInfo::OnMouseClick);
+	TestFalse(TEXT("Selecting changes removes the byline avatar"), FindTagged(History, TEXT("GitPanel.Avatar")).IsValid());
 	TestFalse(TEXT("Ctrl+C has nothing to copy"), Press(List.ToSharedRef(), EKeys::C, true));
 	TestTrue(TEXT("Enter is taken"), Press(List.ToSharedRef(), EKeys::Enter));
 	TestTrue(TEXT("Enter shows the Changes tab"), bShowedChanges);
@@ -2239,7 +2315,7 @@ bool FGitPanelScreenshotsTest::RunTest(const FString&)
 	// Resize takes screen pixels; sizes here are Slate units.
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Window->Resize(FVector2D(460.0f, 680.0f) * State->Window->GetDPIScaleFactor()); }, 0.1f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Capture(TEXT("changes-narrow")); }, 1.0f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Window->Resize(FVector2D(1180.0f, 680.0f) * State->Window->GetDPIScaleFactor()); State->Widget->ShowTab(1); }, 0.1f));
+	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Widget->ShowTab(1); }, 0.1f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]()
 	{
 		// The newest commit, below the uncommitted changes.
@@ -2268,7 +2344,12 @@ bool FGitPanelScreenshotsTest::RunTest(const FString&)
 			}
 		}
 	}, 1.5f));
-	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Capture(TEXT("history")); State->Widget->ShowTab(2); }, 1.5f));
+	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]()
+	{
+		State->Capture(TEXT("history-narrow"));
+		State->Window->Resize(FVector2D(1180.0f, 680.0f) * State->Window->GetDPIScaleFactor());
+	}, 1.5f));
+	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Capture(TEXT("history")); State->Widget->ShowTab(2); }, 1.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { SelectFirst<SGitStashesView::FStashPtr>(State->Widget.ToSharedRef(), TEXT("GitPanel.Stashes.List")); }, 1.0f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]() { State->Capture(TEXT("stashes")); State->Widget->ShowTab(3); }, 1.5f));
 	ADD_LATENT_AUTOMATION_COMMAND(FDelayedFunctionLatentCommand([State]()

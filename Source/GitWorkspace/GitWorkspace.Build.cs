@@ -18,7 +18,9 @@ public class GitWorkspace : ModuleRules
 				"ApplicationCore",
 				"Json",
 				"Engine",
+				"HTTP",
 				"ImageCore",
+				"ImageWrapper",
 				"DeveloperSettings",
 				"AssetRegistry",
 				"AssetDefinition",
@@ -35,10 +37,12 @@ public class GitWorkspace : ModuleRules
 				"LevelEditor",
 				"ContentBrowser",
 				"ToolMenus",
+				"ToolWidgets",
 				"WorkspaceMenuStructure"
 			}
 		);
 
+		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
 		ForgetEarlierModuleName();
 	}
 

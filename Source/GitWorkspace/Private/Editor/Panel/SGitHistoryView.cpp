@@ -3,6 +3,7 @@
 
 #include "Editor/GitWorkspaceModel.h"
 #include "Editor/GitWorkspaceText.h"
+#include "Provider/GitWorkspaceUserSettings.h"
 #include "SGitDiffView.h"
 
 #include "Brushes/SlateRoundedBoxBrush.h"
@@ -74,6 +75,7 @@ namespace
 	public:
 		SLATE_BEGIN_ARGS(SGitCommitRow) {}
 			SLATE_ARGUMENT(SGitHistoryView::FCommitPtr, Commit)
+			SLATE_ARGUMENT(TSharedPtr<GitAvatar::FPhoto>, Photo)
 			/** The uncommitted changes' row: a dot, the title and Note. Without a default, commit rows read leftover memory. */
 			SLATE_ARGUMENT_DEFAULT(bool, bUncommitted) { false };
 			/** On HEAD's commit: the branch checked out ("HEAD" when detached). */
@@ -92,6 +94,7 @@ namespace
 		void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& Owner)
 		{
 			Commit = InArgs._Commit;
+			Photo = InArgs._Photo;
 			bUncommitted = InArgs._bUncommitted;
 			Branch = InArgs._Branch;
 			BranchTooltip = InArgs._BranchTooltip;
@@ -115,21 +118,17 @@ namespace
 			{
 				return SNullWidget::NullWidget;
 			}
-			FText Text;
 			if (Column == AuthorColumn)
 			{
-				Text = FText::FromString(Commit->Author);
-			}
-			else if (Column == DateColumn)
-			{
-				Text = CommitDate(Commit->Date);
-			}
-			else
-			{
-				Text = FText::FromString(GitWorkspaceText::ShortId(Commit->Oid));
+				const FText Author = FText::FromString(Commit->Author);
+				return GitAvatar::WithLabel(Commit->Author, SNew(STextBlock)
+					.Text(Author)
+					.HighlightText(Highlight)
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis), Author, Photo);
 			}
 			return SNew(STextBlock)
-				.Text(Text)
+				.Text(Column == DateColumn ? CommitDate(Commit->Date) : FText::FromString(GitWorkspaceText::ShortId(Commit->Oid)))
 				.Margin(FMargin(0.0f, 2.0f))
 				.HighlightText(Column == DateColumn ? TAttribute<FText>() : Highlight)
 				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
@@ -238,6 +237,7 @@ namespace
 		}
 
 		SGitHistoryView::FCommitPtr Commit;
+		TSharedPtr<GitAvatar::FPhoto> Photo;
 		bool bUncommitted = false;
 		FText Branch;
 		FText BranchTooltip;
@@ -272,6 +272,10 @@ void SGitHistoryView::Construct(const FArguments& InArgs, const TSharedRef<FGitW
 	WeakModel = InModel;
 	OnShowChangesDelegate = InArgs._OnShowChanges;
 	Uncommitted = MakeShared<GitCore::FHistoryCommit>();
+	if (GetDefault<UGitWorkspaceUserSettings>()->bShowGravatarPhotos)
+	{
+		Photos = MakeUnique<GitAvatar::FCache>();
+	}
 	ChangedHandle = InModel->OnChanged().AddSP(this, &SGitHistoryView::OnModelChanged);
 	bBuiltFolders = GitFileTree::ShowFolders();
 
@@ -410,22 +414,7 @@ void SGitHistoryView::Construct(const FArguments& InArgs, const TSharedRef<FGitW
 				.AutoHeight()
 				.Padding(0.0f, 4.0f)
 				[
-					SNew(STextBlock)
-					.Visibility_Lambda([this]() { return Selected.IsValid() ? EVisibility::Visible : EVisibility::Collapsed; })
-					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
-					.Text_Lambda([this]()
-					{
-						if (!Selected.IsValid())
-						{
-							return FText::GetEmpty();
-						}
-						if (IsUncommitted(Selected))
-						{
-							return GetUncommittedNote();
-						}
-						return FText::Format(LOCTEXT("CommitByline", "{0} · {1} · {2}"), FText::FromString(Selected->Author), CommitDate(Selected->Date),
-							FText::FromString(GitWorkspaceText::ShortId(Selected->Oid)));
-					})
+					SAssignNew(Byline, SBox)
 				]
 				+ SVerticalBox::Slot()
 				.AutoHeight()
@@ -550,6 +539,13 @@ void SGitHistoryView::Tick(const FGeometry& AllottedGeometry, const double InCur
 	if (Splitter.IsValid() && Splitter->GetOrientation() != Wanted)
 	{
 		Splitter->SetOrientation(Wanted);
+	}
+	const bool bShowPhotos = GetDefault<UGitWorkspaceUserSettings>()->bShowGravatarPhotos;
+	if (bShowPhotos != Photos.IsValid())
+	{
+		Photos = bShowPhotos ? MakeUnique<GitAvatar::FCache>() : nullptr;
+		CommitList->RebuildList();
+		UpdateByline();
 	}
 	// The folders preference is shared with the other tabs.
 	if (GitFileTree::ShowFolders() != bBuiltFolders)
@@ -758,6 +754,7 @@ TSharedRef<ITableRow> SGitHistoryView::OnGenerateCommitRow(FCommitPtr Commit, co
 	const bool bUpstream = !LoadedUpstreamHead.IsEmpty() && Commit->Oid.Equals(LoadedUpstreamHead, ESearchCase::CaseSensitive);
 	return SNew(SGitCommitRow, Owner)
 		.Commit(Commit)
+		.Photo(AuthorPhoto(*Commit))
 		.Branch(Branch)
 		.BranchTooltip(BranchTooltip)
 		.Upstream(bUpstream ? FText::FromString(LoadedUpstream) : FText::GetEmpty())
@@ -766,9 +763,40 @@ TSharedRef<ITableRow> SGitHistoryView::OnGenerateCommitRow(FCommitPtr Commit, co
 		.GraphLanes(this, &SGitHistoryView::GetGraphLanes);
 }
 
+TSharedPtr<GitAvatar::FPhoto> SGitHistoryView::AuthorPhoto(const GitCore::FHistoryCommit& Commit)
+{
+	return Photos && GetDefault<UGitWorkspaceUserSettings>()->bShowGravatarPhotos
+		? Photos->FindOrRequest(GitAvatar::GravatarUrl(Commit.AuthorEmail)) : nullptr;
+}
+
+void SGitHistoryView::UpdateByline()
+{
+	if (!Selected)
+	{
+		Byline->SetContent(SNullWidget::NullWidget);
+	}
+	else if (IsUncommitted(Selected))
+	{
+		Byline->SetContent(SNew(STextBlock)
+			.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			.Text(this, &SGitHistoryView::GetUncommittedNote));
+	}
+	else
+	{
+		const FText Author = FText::FromString(Selected->Author);
+		const FText Text = FText::Format(LOCTEXT("CommitByline", "{0} · {1} · {2}"), Author, CommitDate(Selected->Date),
+			FText::FromString(GitWorkspaceText::ShortId(Selected->Oid)));
+		Byline->SetContent(GitAvatar::WithLabel(Selected->Author, SNew(STextBlock)
+			.Text(Text)
+			.AutoWrapText(true)
+			.ColorAndOpacity(FSlateColor::UseSubduedForeground()), Author, AuthorPhoto(*Selected), 22.0f));
+	}
+}
+
 void SGitHistoryView::OnCommitSelected(FCommitPtr Commit, ESelectInfo::Type SelectInfo)
 {
 	Selected = Commit;
+	UpdateByline();
 	Details = GitCore::FCommitDetails();
 	RebuildFiles();
 	const TSharedPtr<FGitWorkspaceModel> Model = WeakModel.Pin();

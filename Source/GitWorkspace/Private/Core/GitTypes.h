@@ -165,6 +165,7 @@ namespace GitCore
 	{
 		FString Oid;
 		FString Author;
+		FString AuthorEmail;
 		FString Date;
 		/** The first line of the message. */
 		FString Subject;

@@ -11,6 +11,7 @@
 #include "Framework/Text/ITextDecorator.h"
 #include "Framework/Text/SlateTextRun.h"
 #include "HAL/PlatformApplicationMisc.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "RevisionControlStyle/RevisionControlStyle.h"
@@ -186,8 +187,15 @@ namespace
 			// Block sizes and offsets are pre-scaled, as in FSlateTextRun::OnPaint.
 			const float InverseScale = Inverse(AllottedGeometry.Scale);
 			const TSharedRef<ILayoutBlock>& Block = TextArgs.Block;
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+			const FVector2D BlockSize = Block->GetSize();
+			const FVector2D BlockLocation = Block->GetLocationOffset();
+#else
+			const FVector2f BlockSize = Block->GetBlockSize();
+			const FVector2f BlockLocation = Block->GetLocation();
+#endif
 			FSlateDrawElement::MakeBox(OutDrawElements, LayerId,
-				AllottedGeometry.ToPaintGeometry(TransformVector(InverseScale, Block->GetSize()), FSlateLayoutTransform(TransformPoint(InverseScale, Block->GetLocationOffset()))),
+				AllottedGeometry.ToPaintGeometry(TransformVector(InverseScale, BlockSize), FSlateLayoutTransform(TransformPoint(InverseScale, BlockLocation))),
 				FAppStyle::GetBrush("WhiteBrush"), ESlateDrawEffect::None, Tint);
 			return FSlateTextRun::OnPaint(PaintArgs, TextArgs, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId + 1, InWidgetStyle, bParentEnabled);
 		}
